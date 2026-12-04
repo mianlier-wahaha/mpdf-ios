@@ -4,6 +4,7 @@ import UIKit
 enum WorkspaceMode: String, CaseIterable {
     case preview = "预览"
     case stamp = "盖章"
+    case pages = "页面"
 }
 
 /// 连续滚动的页面画布：每页渲染成位图（含章与水印），盖章模式下可点选/拖动正文章
@@ -15,11 +16,19 @@ struct PageCanvasView: View {
     @Binding var currentPage: Int
 
     @State private var scrolledID: Int?
+    /// 双指缩放（仅预览模式，盖章模式要保证落点坐标精确）
+    @State private var zoom: CGFloat = 1
+    @State private var liveZoom: CGFloat = 1
+
+    private var effectiveZoom: CGFloat {
+        mode == .preview ? min(max(zoom * liveZoom, 1), 4) : 1
+    }
 
     var body: some View {
         GeometryReader { geo in
             let cellW = geo.size.width - 24
-            ScrollView {
+            let z = effectiveZoom
+            ScrollView(mode == .preview ? [.vertical, .horizontal] : .vertical) {
                 LazyVStack(spacing: 12) {
                     ForEach(0..<session.pageCount, id: \.self) { i in
                         PageCell(index: i,
@@ -33,8 +42,22 @@ struct PageCanvasView: View {
                 }
                 .scrollTargetLayout()
                 .padding(.vertical, 12)
+                .scaleEffect(z, anchor: .topLeading)
+                .frame(width: cellW * z, alignment: .topLeading)
             }
             .scrollPosition(id: $scrolledID)
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { liveZoom = $0 }
+                    .onEnded { v in
+                        zoom = min(max(zoom * v, 1), 4)
+                        liveZoom = 1
+                    }
+            )
+            .onTapGesture(count: 2) {
+                guard mode == .preview else { return }
+                withAnimation(.snappy) { zoom = 1 }
+            }
             .onChange(of: scrolledID) { _, new in
                 if let new, new != currentPage { currentPage = new }
             }

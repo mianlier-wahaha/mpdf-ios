@@ -5,39 +5,48 @@ struct WorkspaceView: View {
     @ObservedObject var library: SealLibrary
     @EnvironmentObject private var store: DocumentStore
 
-    @State private var mode: WorkspaceMode = .preview
+    @State private var mode: WorkspaceMode
     @State private var currentPage = 0
     @State private var placingSealID: UUID?
     @State private var showExport = false
 
+    /// 调试入口可指定初始分段（--open-pages 直接进页面管理）
     @MainActor
-    init(item: DocumentItem, library: SealLibrary) {
+    init(item: DocumentItem, library: SealLibrary, initialMode: WorkspaceMode = .preview) {
         _session = StateObject(wrappedValue: DocumentSession(item: item, library: library))
         self.library = library
+        _mode = State(initialValue: initialMode)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageCanvasView(session: session,
-                           mode: mode,
-                           placingSealID: mode == .stamp ? placingSealID : nil,
-                           currentPage: $currentPage)
-
-            if mode == .preview {
-                VStack(spacing: 0) {
-                    ThumbnailStrip(session: session, currentPage: $currentPage)
-                    Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 6)
-                }
-                .background(.regularMaterial)
+            if mode == .pages {
+                PageManagerView(session: session)
             } else {
-                StampPanelView(session: session, library: library, placingSealID: $placingSealID)
-                    .frame(maxHeight: 330)
+                PageCanvasView(session: session,
+                               mode: mode,
+                               placingSealID: mode == .stamp ? placingSealID : nil,
+                               currentPage: $currentPage)
+
+                if mode == .preview {
+                    VStack(spacing: 0) {
+                        ThumbnailStrip(session: session, currentPage: $currentPage)
+                        Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSub)
+                            .padding(.bottom, 6)
+                    }
+                    .background(Theme.card)
+                } else {
+                    StampPanelView(session: session, library: library,
+                                   placingSealID: $placingSealID,
+                                   onDone: { mode = .preview })
+                        .frame(maxHeight: 372)
+                }
             }
         }
+        .themedBackground()
         .navigationTitle(session.item.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -48,7 +57,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 180)
+                .frame(width: 210)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { session.undo() } label: {
@@ -68,6 +77,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $showExport) {
             ExportView(session: session, currentPage: currentPage)
+        }
+        .onChange(of: session.pageCount) { _, n in
+            if currentPage >= n { currentPage = max(0, n - 1) }
         }
         .onAppear {
             store.markOpened(session.item)

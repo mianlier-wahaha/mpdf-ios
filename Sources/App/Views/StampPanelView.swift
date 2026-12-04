@@ -5,6 +5,8 @@ struct StampPanelView: View {
     @ObservedObject var session: DocumentSession
     @ObservedObject var library: SealLibrary
     @Binding var placingSealID: UUID?
+    /// 点「应用到 N 页 / 完成」后回调（WorkspaceView 切回预览）
+    var onDone: () -> Void = {}
 
     @State private var tab = 0
     @State private var selectedQifengID: UUID?
@@ -25,8 +27,25 @@ struct StampPanelView: View {
             case 1: bodySection
             default: watermarkSection
             }
+
+            if showsApplyButton {
+                Button {
+                    session.endLive()
+                    onDone()
+                } label: {
+                    Text(applyTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+            }
         }
-        .background(.regularMaterial)
+        .background(Theme.card)
         .onAppear {
             if placingSealID == nil { placingSealID = library.seals.first?.id }
             if selectedQifengID == nil { selectedQifengID = session.qifeng.first?.id }
@@ -38,6 +57,21 @@ struct StampPanelView: View {
         }
     }
 
+    /// 主按钮文案：骑缝章显示作用页数，其余显示「完成」
+    private var applyTitle: String {
+        if tab == 0, let id = selectedQifengID,
+           let inst = session.qifeng.first(where: { $0.id == id }) {
+            let n = max(1, inst.lastPage - inst.firstPage + 1)
+            return "应用到 \(n) 页"
+        }
+        return "完成"
+    }
+
+    private var showsApplyButton: Bool {
+        if tab == 0 { return !session.qifeng.isEmpty }
+        return true
+    }
+
     // MARK: - 印章条
 
     private var sealStrip: some View {
@@ -45,7 +79,7 @@ struct StampPanelView: View {
             if library.seals.isEmpty {
                 Text("印章库为空，先到「印章库」标签页导入一枚章")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.textSub)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -104,13 +138,14 @@ struct StampPanelView: View {
                             }
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
+                            .foregroundStyle(selectedQifengID == inst.id ? Theme.accent : Theme.text)
                             .background(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color(.secondarySystemBackground))
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.cardHi)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(selectedQifengID == inst.id ? Color.accentColor : .clear,
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(selectedQifengID == inst.id ? Theme.accent : .clear,
                                             lineWidth: 1.5)
                             )
                             .onTapGesture { selectedQifengID = inst.id }
@@ -265,7 +300,7 @@ struct StampPanelView: View {
                     HStack {
                         Text("第 \(st.pageIndex + 1) 页")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.textSub)
                         Spacer()
                         Button(role: .destructive) {
                             session.removeBody(id: st.id)
@@ -285,7 +320,7 @@ struct StampPanelView: View {
                      ? "选好印章后点击页面任意位置落章，可拖动调整位置"
                      : "已放 \(session.body.count) 枚 · 点击页面上的章可继续调整")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.textSub)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
@@ -385,8 +420,8 @@ struct SealChip: View {
     var body: some View {
         VStack(spacing: 3) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color(.secondarySystemBackground))
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Theme.cardHi)
                 if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
@@ -394,15 +429,16 @@ struct SealChip: View {
                         .padding(5)
                 }
             }
-            .frame(width: 46, height: 46)
+            .frame(width: 48, height: 48)
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(selected ? Color.accentColor : .clear, lineWidth: 2)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(selected ? Theme.accent : Theme.stroke, lineWidth: selected ? 2 : 1)
             )
             Text(seal.name)
                 .font(.caption2)
+                .foregroundStyle(selected ? Theme.accent : Theme.textSub)
                 .lineLimit(1)
-                .frame(width: 56)
+                .frame(width: 58)
         }
     }
 }
@@ -415,6 +451,7 @@ struct ParamRow<Content: View>: View {
         HStack {
             Text(title)
                 .font(.footnote)
+                .foregroundStyle(Theme.text)
             Spacer()
             content
         }
@@ -434,14 +471,16 @@ struct ParamSlider: View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.footnote)
+                .foregroundStyle(Theme.text)
                 .frame(width: 68, alignment: .leading)
             Slider(value: $value, in: range) { editing in
                 if !editing { onCommit?() }
             }
+            .tint(Theme.accent)
             Text(format(value))
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textSub)
                 .frame(width: 56, alignment: .trailing)
         }
         .padding(.horizontal, 14)

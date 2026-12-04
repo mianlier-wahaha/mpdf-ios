@@ -15,19 +15,23 @@ struct SealLibraryView: View {
     var body: some View {
         ScrollView {
             if library.seals.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "seal")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(.secondary)
-                    Text("印章库为空")
-                        .font(.headline)
-                    Text("导入公章照片或扫描件，可自动抠掉白底并设定物理尺寸。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                CardBox {
+                    VStack(spacing: 10) {
+                        Image(systemName: "seal")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(Theme.textSub)
+                        Text("印章库为空")
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                        Text("导入公章照片或扫描件，可自动抠掉白底并设定物理尺寸。")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSub)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 22)
                 }
-                .padding(.horizontal, 28)
-                .padding(.top, 60)
+                .padding(Theme.pad)
             } else {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(library.seals) { seal in
@@ -45,9 +49,10 @@ struct SealLibraryView: View {
                             }
                     }
                 }
-                .padding(12)
+                .padding(Theme.pad)
             }
         }
+        .themedBackground()
         .navigationTitle("印章库")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -115,7 +120,7 @@ struct SealCard: View {
         VStack(spacing: 6) {
             ZStack {
                 Checkerboard()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSm, style: .continuous))
                 if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
@@ -126,14 +131,19 @@ struct SealCard: View {
             .frame(height: 120)
 
             Text(seal.name)
-                .font(.subheadline)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.text)
                 .lineLimit(1)
             Text(String(format: "%.1f × %.1f cm", seal.widthCm, seal.heightCm))
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textSub)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                .stroke(Theme.stroke, lineWidth: 1)
+        )
     }
 }
 

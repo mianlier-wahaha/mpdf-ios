@@ -14,6 +14,7 @@ struct SealEditorView: View {
     @State private var source: CGImage?
     @State private var preview: CGImage?
     @State private var editingID: UUID?
+    @AppStorage("defaultSealHeightCm") private var defaultSealHeightCm = 4.0
 
     private var imageAspect: Double {
         guard let source, source.height > 0 else { return 1 }
@@ -119,8 +120,10 @@ struct SealEditorView: View {
         case .create(let img, let defaultName):
             source = img
             name = defaultName
-            widthCm = 4.0
-            heightCm = max(0.1, 4.0 / max(imageAspect, 0.01))
+            // 默认物理高度取设置里的值；宽度按图片比例算
+            let h = max(0.1, defaultSealHeightCm)
+            heightCm = h
+            widthCm = max(0.1, h * max(imageAspect, 0.01))
         case .edit(let seal):
             editingID = seal.id
             source = library.sourceImage(for: seal.id) ?? library.image(for: seal.id)

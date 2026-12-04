@@ -75,6 +75,27 @@ final class DocumentStore: ObservableObject {
         return candidate
     }
 
+    /// 重新扫描 Documents，把新生成的文件（提取 / 拆分）加入列表
+    func reload() {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: Self.documentsDir,
+                                                     includingPropertiesForKeys: nil) else { return }
+        let known = Set(items.map(\.fileName))
+        var added: [DocumentItem] = []
+        for url in urls where url.pathExtension.lowercased() == "pdf" {
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), !known.contains(name) else { continue }
+            guard let cg = CGPDFDocument(url as CFURL) else { continue }
+            added.append(DocumentItem(fileName: name,
+                                      displayName: url.deletingPathExtension().lastPathComponent,
+                                      pageCount: cg.numberOfPages,
+                                      openedAt: Date()))
+        }
+        guard !added.isEmpty else { return }
+        items.insert(contentsOf: added.sorted { $0.displayName < $1.displayName }, at: 0)
+        save()
+    }
+
     func markOpened(_ item: DocumentItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].openedAt = Date()

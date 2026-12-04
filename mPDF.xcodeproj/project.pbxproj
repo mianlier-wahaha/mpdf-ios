@@ -18,11 +18,14 @@
 		1DF4EC2914951EFC5A319FE4 /* SealImageProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21F845C528C3BB393ABAB8C4 /* SealImageProcessor.swift */; };
 		75D8F2B281ECBA2DDC7F0401 /* SealLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9316AF5F3CEA13BBE54A7C9 /* SealLibrary.swift */; };
 		558986CFC0684491E27677F0 /* StampPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCF274A2283661D0C66AE1C2 /* StampPlanner.swift */; };
+		5E22D65DED8675FC92DF105E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FB1E19231E0F7F7C7477B9E /* Theme.swift */; };
 		B1311D114FF3577EF27F1185 /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C27B5842293CDC4F4524FEE /* ExportView.swift */; };
 		C9D1144CFED031851EC13C68 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 362D693F709C0EA2F951E66A /* HomeView.swift */; };
 		2EBFD7B7486CB3BA6FC94A39 /* PageCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43B02F5DBD7C197A71943B12 /* PageCanvasView.swift */; };
+		C52E832D887577E6FFB8CDAC /* PageManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 299538C77F6FC5CF67F9B6AC /* PageManagerView.swift */; };
 		DA9673C9DFD56FF667691FEB /* SealEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8806B1CCB64DCA1754C73C05 /* SealEditorView.swift */; };
 		765E5D9BD156750B59CEB206 /* SealLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9243DC288B31889791445884 /* SealLibraryView.swift */; };
+		4F6614167FB485CD90DE293C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0BA4D00DF37A91C90E73513 /* SettingsView.swift */; };
 		383F90860E7388BDD3B3810A /* StampPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00D0FD0CC124957525DB247 /* StampPanelView.swift */; };
 		8F7B164D719C2E8F9CB3A94D /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B394110F356F74D9E5F63B5D /* WorkspaceView.swift */; };
 		F2549444DD5EDC3E246E5102 /* mPDFApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 570A32CE6968B3D14E764150 /* mPDFApp.swift */; };
@@ -41,11 +44,14 @@
 		21F845C528C3BB393ABAB8C4 /* SealImageProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SealImageProcessor.swift"; sourceTree = "<group>"; };
 		A9316AF5F3CEA13BBE54A7C9 /* SealLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SealLibrary.swift"; sourceTree = "<group>"; };
 		CCF274A2283661D0C66AE1C2 /* StampPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StampPlanner.swift"; sourceTree = "<group>"; };
+		9FB1E19231E0F7F7C7477B9E /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Theme.swift"; sourceTree = "<group>"; };
 		9C27B5842293CDC4F4524FEE /* ExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExportView.swift"; sourceTree = "<group>"; };
 		362D693F709C0EA2F951E66A /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeView.swift"; sourceTree = "<group>"; };
 		43B02F5DBD7C197A71943B12 /* PageCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PageCanvasView.swift"; sourceTree = "<group>"; };
+		299538C77F6FC5CF67F9B6AC /* PageManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PageManagerView.swift"; sourceTree = "<group>"; };
 		8806B1CCB64DCA1754C73C05 /* SealEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SealEditorView.swift"; sourceTree = "<group>"; };
 		9243DC288B31889791445884 /* SealLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SealLibraryView.swift"; sourceTree = "<group>"; };
+		B0BA4D00DF37A91C90E73513 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		D00D0FD0CC124957525DB247 /* StampPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StampPanelView.swift"; sourceTree = "<group>"; };
 		B394110F356F74D9E5F63B5D /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceView.swift"; sourceTree = "<group>"; };
 		570A32CE6968B3D14E764150 /* mPDFApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "mPDFApp.swift"; sourceTree = "<group>"; };
@@ -93,6 +99,7 @@
 				21F845C528C3BB393ABAB8C4 /* SealImageProcessor.swift */,
 				A9316AF5F3CEA13BBE54A7C9 /* SealLibrary.swift */,
 				CCF274A2283661D0C66AE1C2 /* StampPlanner.swift */,
+				9FB1E19231E0F7F7C7477B9E /* Theme.swift */,
 				570A32CE6968B3D14E764150 /* mPDFApp.swift */,
 				29B0EE289C87251692EFC723 /* Views */,
 			);
@@ -116,8 +123,10 @@
 				9C27B5842293CDC4F4524FEE /* ExportView.swift */,
 				362D693F709C0EA2F951E66A /* HomeView.swift */,
 				43B02F5DBD7C197A71943B12 /* PageCanvasView.swift */,
+				299538C77F6FC5CF67F9B6AC /* PageManagerView.swift */,
 				8806B1CCB64DCA1754C73C05 /* SealEditorView.swift */,
 				9243DC288B31889791445884 /* SealLibraryView.swift */,
+				B0BA4D00DF37A91C90E73513 /* SettingsView.swift */,
 				D00D0FD0CC124957525DB247 /* StampPanelView.swift */,
 				B394110F356F74D9E5F63B5D /* WorkspaceView.swift */,
 			);
@@ -222,11 +231,14 @@
 				1DF4EC2914951EFC5A319FE4 /* SealImageProcessor.swift */,
 				75D8F2B281ECBA2DDC7F0401 /* SealLibrary.swift */,
 				558986CFC0684491E27677F0 /* StampPlanner.swift */,
+				5E22D65DED8675FC92DF105E /* Theme.swift */,
 				B1311D114FF3577EF27F1185 /* ExportView.swift */,
 				C9D1144CFED031851EC13C68 /* HomeView.swift */,
 				2EBFD7B7486CB3BA6FC94A39 /* PageCanvasView.swift */,
+				C52E832D887577E6FFB8CDAC /* PageManagerView.swift */,
 				DA9673C9DFD56FF667691FEB /* SealEditorView.swift */,
 				765E5D9BD156750B59CEB206 /* SealLibraryView.swift */,
+				4F6614167FB485CD90DE293C /* SettingsView.swift */,
 				383F90860E7388BDD3B3810A /* StampPanelView.swift */,
 				8F7B164D719C2E8F9CB3A94D /* WorkspaceView.swift */,
 				F2549444DD5EDC3E246E5102 /* mPDFApp.swift */,

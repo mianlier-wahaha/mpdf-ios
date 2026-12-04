@@ -4,45 +4,69 @@ import UIKit
 @preconcurrency import CoreGraphics
 import Combine
 
-/// 单个文档会话：页面尺寸、章实例、撤销栈、预览渲染与导出
+/// 撤销快照：印章实例 + 文档数据（页面操作时非 nil）+ 稳定页面 ID
+struct SessionSnapshot: Equatable {
+    var qifeng: [QifengInstance]
+    var body: [BodyStamp]
+    /// 页面操作前的文档数据；nil 表示该步只改了印章
+    var docData: Data?
+    var pageIDs: [UUID]
+
+    var stampOnly: SessionSnapshot { SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs) }
+}
+
+/// 单个文档会话：页面尺寸、章实例、页面操作、撤销栈、预览渲染与导出
 @MainActor
 final class DocumentSession: ObservableObject {
     @Published private(set) var item: DocumentItem
     @Published private(set) var pageSizes: [CGSize] = []
+    /// 每页一个稳定 ID，页面重排/删除后印章靠它跟随
+    @Published private(set) var pageIDs: [UUID] = []
     @Published private(set) var qifeng: [QifengInstance] = []
     @Published private(set) var body: [BodyStamp] = []
     @Published var watermark = WatermarkConfig(text: "内部资料")
     @Published var watermarkEnabled = false
     @Published private(set) var plan = StampPlanner.Plan(placements: [], sealKeys: [:], missing: [])
-    /// plan 变化计数，视图据此失效渲染缓存
+    /// plan / 文档变化计数，视图据此失效渲染缓存
     @Published private(set) var version = 0
     @Published var selectedBodyID: UUID?
     @Published var errorMessage: String?
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
+    /// 页面操作进行中（大文件写盘可能耗时）
+    @Published private(set) var isBusy = false
 
     private let library: SealLibrary
     private var cgDoc: CGPDFDocument?
     private var kitDoc: PDFDocument?
-    private var undoStack: [StampSnapshot] = []
-    private var redoStack: [StampSnapshot] = []
-    private var savedSnapshot: StampSnapshot
+    private var undoStack: [SessionSnapshot] = []
+    private var redoStack: [SessionSnapshot] = []
+    private var savedSnapshot: SessionSnapshot
     private var imageCache: [Int: UIImage] = [:]
+    private var thumbCache: [Int: UIImage] = [:]
     private let renderQueue = DispatchQueue(label: "mpdf.ios.render", qos: .userInitiated)
 
     var sourceURL: URL { DocumentStore.documentsDir.appendingPathComponent(item.fileName) }
+    /// 工作副本：所有页面操作改它，保存时才覆盖源文件
+    private var workURL: URL {
+        let dir = DocumentStore.documentsDir.appendingPathComponent(".work", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(item.fileName)
+    }
     var pageCount: Int { pageSizes.count }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var isDirty: Bool { snapshot != savedSnapshot }
     var missingSeals: [UUID] { plan.missing }
 
-    private var snapshot: StampSnapshot { StampSnapshot(qifeng: qifeng, body: body) }
+    private var snapshot: SessionSnapshot {
+        SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs)
+    }
 
     init(item: DocumentItem, library: SealLibrary) {
         self.item = item
         self.library = library
-        self.savedSnapshot = StampSnapshot(qifeng: [], body: [])
+        self.savedSnapshot = SessionSnapshot(qifeng: [], body: [], docData: nil, pageIDs: [])
         load()
     }
 
@@ -50,29 +74,60 @@ final class DocumentSession: ObservableObject {
 
     private func load() {
         let url = sourceURL
-        guard let cg = CGPDFDocument(url as CFURL) else {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            errorMessage = "无法打开文档"
+            return
+        }
+        // 源文件 → 工作副本，后续页面操作只碰工作副本
+        let w = workURL
+        try? FileManager.default.removeItem(at: w)
+        do {
+            try FileManager.default.copyItem(at: url, to: w)
+        } catch {
+            errorMessage = "无法创建工作副本：\(error.localizedDescription)"
+            return
+        }
+        reloadFromWork(keepPageIDs: false)
+        savedSnapshot = snapshot
+        item.isDirty = false
+    }
+
+    /// 从工作副本重新载入 PDFKit / CGPDFDocument 并重算尺寸
+    private func reloadFromWork(keepPageIDs: Bool) {
+        let w = workURL
+        guard let cg = CGPDFDocument(w as CFURL), let kit = PDFDocument(url: w) else {
             errorMessage = "无法打开文档"
             return
         }
         cgDoc = cg
-        kitDoc = PDFDocument(url: url)
+        kitDoc = kit
         var sizes: [CGSize] = []
         for i in 0..<cg.numberOfPages {
             guard let p = cg.page(at: i + 1) else { continue }
             sizes.append(PageBox.rotationAndSize(of: p).size)
         }
         pageSizes = sizes
+        if !keepPageIDs || pageIDs.count != sizes.count {
+            pageIDs = (0..<sizes.count).map { _ in UUID() }
+        }
         replan()
     }
 
     // MARK: - 变更（统一进撤销栈）
 
     private func mutate(_ block: () -> Void) {
-        undoStack.append(snapshot)
-        if undoStack.count > 20 { undoStack.removeFirst() }
-        redoStack.removeAll()
+        pushUndo(snapshot)
         block()
         replan()
+    }
+
+    private func pushUndo(_ snap: SessionSnapshot) {
+        undoStack.append(snap)
+        // 带文档数据的快照很大，单独限深（8 步）；纯印章快照按设置
+        let stampLimit = UserDefaults.standard.object(forKey: "undoLimit") as? Int ?? 20
+        let limit = snap.docData == nil ? max(1, stampLimit) : 8
+        while undoStack.count > limit { undoStack.removeFirst() }
+        redoStack.removeAll()
     }
 
     private func replan() {
@@ -81,6 +136,7 @@ final class DocumentSession: ObservableObject {
         plan = StampPlanner.plan(pageSizes: pageSizes, qifeng: qifeng, body: body, seals: seals)
         version &+= 1
         imageCache.removeAll()
+        thumbCache.removeAll()
         item.isDirty = isDirty
     }
 
@@ -93,20 +149,34 @@ final class DocumentSession: ObservableObject {
 
     func undo() {
         guard let last = undoStack.popLast() else { return }
-        redoStack.append(snapshot)
-        qifeng = last.qifeng
-        body = last.body
-        selectedBodyID = nil
-        replan()
+        redoStack.append(fullSnapshot())
+        restore(last)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(snapshot)
-        qifeng = next.qifeng
-        body = next.body
+        undoStack.append(fullSnapshot())
+        restore(next)
+    }
+
+    /// 含文档数据的当前快照（页面操作后用于撤销栈）
+    private func fullSnapshot() -> SessionSnapshot {
+        SessionSnapshot(qifeng: qifeng, body: body,
+                        docData: try? Data(contentsOf: workURL), pageIDs: pageIDs)
+    }
+
+    private func restore(_ snap: SessionSnapshot) {
+        qifeng = snap.qifeng
+        body = snap.body
         selectedBodyID = nil
-        replan()
+        if let data = snap.docData {
+            try? data.write(to: workURL, options: .atomic)
+            pageIDs = snap.pageIDs
+            reloadFromWork(keepPageIDs: true)
+        } else {
+            pageIDs = snap.pageIDs
+            replan()
+        }
     }
 
     // MARK: - 骑缝章
@@ -128,7 +198,7 @@ final class DocumentSession: ObservableObject {
     }
 
     /// 滑杆/拖拽连续变化：先 beginLive()，过程中只重算不落栈，结束 endLive() 落一条撤销记录
-    private var liveBase: StampSnapshot?
+    private var liveBase: SessionSnapshot?
 
     func beginLive() {
         if liveBase == nil { liveBase = snapshot }
@@ -138,9 +208,7 @@ final class DocumentSession: ObservableObject {
         guard let base = liveBase else { return }
         liveBase = nil
         guard base != snapshot else { return }
-        undoStack.append(base)
-        if undoStack.count > 20 { undoStack.removeFirst() }
-        redoStack.removeAll()
+        pushUndo(base)
         item.isDirty = isDirty
     }
 
@@ -213,6 +281,285 @@ final class DocumentSession: ObservableObject {
         imageCache.removeAll()
     }
 
+    // MARK: - 页面操作
+
+    /// 页面结构变更统一入口：落撤销点 → 改 kitDoc → 写回工作副本 → 重载 → 修正印章索引
+    private func mutatePages(_ block: (PDFDocument) -> Void) {
+        guard let kit = kitDoc else { return }
+        let before = fullSnapshot()
+        let oldIDs = pageIDs
+        isBusy = true
+        defer { isBusy = false }
+        block(kit)
+        guard kit.write(to: workURL) else {
+            errorMessage = "写入工作副本失败"
+            return
+        }
+        pushUndo(before)
+        let newCount = kit.pageCount
+        // 页面 ID 跟随：block 负责同步 pageIDs（删除/重排/插入时调用方调整）
+        if pageIDs.count != newCount {
+            pageIDs = (0..<newCount).map { i in i < pageIDs.count ? pageIDs[i] : UUID() }
+        }
+        remapStamps(oldIDs: oldIDs, newIDs: pageIDs)
+        reloadFromWork(keepPageIDs: true)
+    }
+
+    /// 印章页码跟随页面：页面被删则移除实例，范围收缩到仍存在的页
+    private func remapStamps(oldIDs: [UUID], newIDs: [UUID]) {
+        var map: [Int: Int] = [:]
+        for (i, id) in oldIDs.enumerated() {
+            if let j = newIDs.firstIndex(of: id) { map[i] = j }
+        }
+        qifeng = qifeng.compactMap { inst in
+            var inst = inst
+            let lo = min(inst.firstPage, inst.lastPage)
+            let hi = max(inst.firstPage, inst.lastPage)
+            guard lo < oldIDs.count else { return nil }
+            let surviving = (lo...min(hi, oldIDs.count - 1)).compactMap { map[$0] }
+            guard let f = surviving.min(), let l = surviving.max() else { return nil }
+            inst.firstPage = f
+            inst.lastPage = l
+            return inst
+        }
+        body = body.compactMap { st in
+            guard st.pageIndex < oldIDs.count, let j = map[st.pageIndex] else { return nil }
+            var st = st
+            st.pageIndex = j
+            return st
+        }
+        if let sel = selectedBodyID, !body.contains(where: { $0.id == sel }) {
+            selectedBodyID = nil
+        }
+    }
+
+    /// 旋转所选页（顺时针 90°）
+    func rotatePages(_ indices: [Int]) {
+        guard !indices.isEmpty else { return }
+        mutatePages { kit in
+            for i in indices where i >= 0 && i < kit.pageCount {
+                guard let page = kit.page(at: i) else { continue }
+                page.rotation = (page.rotation + 90) % 360
+            }
+        }
+    }
+
+    /// 删除所选页（至少保留一页）
+    func deletePages(_ indices: [Int]) {
+        let set = Set(indices.filter { $0 >= 0 && $0 < pageCount })
+        guard !set.isEmpty, set.count < pageCount else {
+            if set.count >= pageCount { errorMessage = "至少保留一页" }
+            return
+        }
+        mutatePages { kit in
+            for i in set.sorted(by: >) {
+                kit.removePage(at: i)
+                pageIDs.remove(at: i)
+            }
+        }
+    }
+
+    /// 拖拽重排
+    func movePages(from source: IndexSet, to destination: Int) {
+        mutatePages { kit in
+            var moving: [(PDFPage, UUID)] = []
+            for i in source.sorted(by: >) where i >= 0 && i < kit.pageCount {
+                if let p = kit.page(at: i) { moving.append((p, pageIDs[i])) }
+                kit.removePage(at: i)
+            }
+            let removedBefore = source.filter { $0 < destination }.count
+            let target = max(0, min(destination - removedBefore, kit.pageCount))
+            for (offset, item) in moving.enumerated() {
+                kit.insert(item.0, at: target + offset)
+            }
+            // 同步 ID 顺序
+            var ids = pageIDs
+            let moved = source.sorted().map { ids[$0] }
+            for i in source.sorted(by: >) { ids.remove(at: i) }
+            ids.insert(contentsOf: moved, at: target)
+            pageIDs = ids
+        }
+    }
+
+    /// 倒序
+    func reversePages() {
+        mutatePages { kit in
+            var pages: [(PDFPage, UUID)] = []
+            for i in 0..<kit.pageCount {
+                if let p = kit.page(at: i) { pages.append((p, pageIDs[i])) }
+            }
+            for i in stride(from: kit.pageCount - 1, through: 0, by: -1) { kit.removePage(at: i) }
+            for (p, _) in pages.reversed() { kit.insert(p, at: kit.pageCount) }
+            pageIDs = pageIDs.reversed()
+        }
+    }
+
+    /// 在指定位置插入空白页（尺寸跟随相邻页）
+    func insertBlankPage(at index: Int) {
+        let refSize = pageSizes.indices.contains(max(0, min(index, pageCount - 1)))
+            ? pageSizes[max(0, min(index, pageCount - 1))] : CGSize(width: 595, height: 842)
+        guard let blank = Self.makeBlankPage(size: refSize) else {
+            errorMessage = "创建空白页失败"
+            return
+        }
+        mutatePages { kit in
+            let at = max(0, min(index, kit.pageCount))
+            kit.insert(blank, at: at)
+            pageIDs.insert(UUID(), at: at)
+        }
+    }
+
+    /// 从文件插入 PDF（全部页）
+    func insertPDF(from url: URL, at index: Int) {
+        guard url.startAccessingSecurityScopedResource() else {
+            errorMessage = "无法读取所选文件"
+            return
+        }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard let src = PDFDocument(url: url), src.pageCount > 0 else {
+            errorMessage = "无法打开要插入的 PDF"
+            return
+        }
+        mutatePages { kit in
+            let at = max(0, min(index, kit.pageCount))
+            for i in 0..<src.pageCount {
+                guard let p = src.page(at: i)?.copy() as? PDFPage else { continue }
+                kit.insert(p, at: at + i)
+                pageIDs.insert(UUID(), at: at + i)
+            }
+        }
+    }
+
+    /// 提取所选页为新 PDF，存到 Documents 并返回 URL
+    func extractPages(_ indices: [Int]) -> URL? {
+        guard let kit = kitDoc else { return nil }
+        let valid = indices.filter { $0 >= 0 && $0 < kit.pageCount }.sorted()
+        guard !valid.isEmpty else { return nil }
+        let out = PDFDocument()
+        for (n, i) in valid.enumerated() {
+            guard let p = kit.page(at: i)?.copy() as? PDFPage else { continue }
+            out.insert(p, at: n)
+        }
+        let name = item.displayName + "-提取\(valid.count)页.pdf"
+        let url = Self.uniqueURL(named: name)
+        guard out.write(to: url) else {
+            errorMessage = "提取失败"
+            return nil
+        }
+        return url
+    }
+
+    /// 以所选页为分界点把文档拆成多个文件，返回生成的 URL 列表
+    func splitAt(_ indices: [Int]) -> [URL] {
+        guard let kit = kitDoc else { return [] }
+        let cuts = Set(indices.filter { $0 > 0 && $0 < kit.pageCount }).sorted()
+        guard !cuts.isEmpty else {
+            errorMessage = "请选择要拆分的位置（不能是首页）"
+            return []
+        }
+        var bounds = [0] + cuts + [kit.pageCount]
+        var urls: [URL] = []
+        for k in 0..<(bounds.count - 1) {
+            let range = bounds[k]..<bounds[k + 1]
+            let out = PDFDocument()
+            for (n, i) in range.enumerated() {
+                guard let p = kit.page(at: i)?.copy() as? PDFPage else { continue }
+                out.insert(p, at: n)
+            }
+            let url = Self.uniqueURL(named: "\(item.displayName)-第\(k + 1)部分.pdf")
+            guard out.write(to: url) else { continue }
+            urls.append(url)
+        }
+        return urls
+    }
+
+    /// 转黑白（灰度）。iOS 无 QuartzFilters，改用灰度位图重写，文字将不可选
+    func convertToGrayscale() {
+        guard let cg = cgDoc else { return }
+        let before = fullSnapshot()
+        isBusy = true
+        defer { isBusy = false }
+        let tmp = workURL.deletingLastPathComponent()
+            .appendingPathComponent(".gray-\(UUID().uuidString).pdf")
+        guard let consumer = CGDataConsumer(url: tmp as CFURL) else {
+            errorMessage = "创建灰度文档失败"
+            return
+        }
+        var mediaBox = CGRect(x: 0, y: 0, width: 595, height: 842)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            errorMessage = "创建灰度文档失败"
+            return
+        }
+        for i in 1...max(1, cg.numberOfPages) {
+            guard let page = cg.page(at: i) else { continue }
+            let info = PageBox.rotationAndSize(of: page)
+            var box = CGRect(origin: .zero, size: info.size)
+            ctx.beginPage(mediaBox: &box)
+            // 先画到灰度位图，再整页贴回，保留原页面几何
+            if let gray = Self.grayBitmap(of: page, angle: info.angle,
+                                          mediaBox: info.mediaBox, size: info.size) {
+                ctx.draw(gray, in: box)
+            }
+            ctx.endPage()
+        }
+        ctx.closePDF()
+        do {
+            _ = try FileManager.default.replaceItemAt(workURL, withItemAt: tmp)
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            errorMessage = "替换工作副本失败：\(error.localizedDescription)"
+            return
+        }
+        pushUndo(before)
+        reloadFromWork(keepPageIDs: true)
+    }
+
+    /// 单页灰度位图（2x）
+    private static func grayBitmap(of page: CGPDFPage, angle: Int, mediaBox: CGRect,
+                                   size: CGSize) -> CGImage? {
+        let scale: CGFloat = 2
+        let w = Int(size.width * scale), h = Int(size.height * scale)
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.saveGState()
+        PageBox.applyDisplayTransform(angle: angle, mediaBox: mediaBox, in: ctx)
+        ctx.drawPDFPage(page)
+        ctx.restoreGState()
+        return ctx.makeImage()
+    }
+
+    /// 生成空白页（借助临时单页 PDF）
+    private static func makeBlankPage(size: CGSize) -> PDFPage? {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("blank-\(UUID().uuidString).pdf")
+        guard let consumer = CGDataConsumer(url: tmp as CFURL) else { return nil }
+        var box = CGRect(origin: .zero, size: size)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        ctx.beginPage(mediaBox: &box)
+        ctx.endPage()
+        ctx.closePDF()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        return PDFDocument(url: tmp)?.page(at: 0)
+    }
+
+    private static func uniqueURL(named name: String) -> URL {
+        let dir = DocumentStore.documentsDir
+        var url = dir.appendingPathComponent(name)
+        var n = 2
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(base)-\(n).\(ext)")
+            n += 1
+        }
+        return url
+    }
+
     // MARK: - 渲染
 
     /// 页面位图（带章与水印）。width 为屏幕点宽；按 2x 渲染保证清晰
@@ -236,14 +583,19 @@ final class DocumentSession: ObservableObject {
         return img
     }
 
+    /// 页面缩略图（不带章），带缓存
     func thumbnail(index: Int, width: CGFloat) async -> UIImage? {
+        if let cached = thumbCache[index] { return cached }
         guard let cgDoc, index >= 0, index < pageSizes.count else { return nil }
         let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: index,
                                        scale: width / max(pageSizes[index].width, 1),
                                        placements: [], seals: [:], watermark: nil)
-        return await withCheckedContinuation { cont in
+        let v = version
+        let img: UIImage? = await withCheckedContinuation { cont in
             renderQueue.async { cont.resume(returning: PageRenderer.render(input)) }
         }
+        if let img, v == version { thumbCache[index] = img }
+        return img
     }
 
     // MARK: - 导出
@@ -260,7 +612,7 @@ final class DocumentSession: ObservableObject {
 
     /// 另存到指定 URL（不触碰原文件）
     func export(to url: URL) async throws {
-        let input = sourceURL
+        let input = workURL
         let placements = plan.placements
         let seals = try makeSealImages()
         let wm = watermarkEnabled ? watermark : nil
@@ -295,10 +647,24 @@ final class DocumentSession: ObservableObject {
             try? FileManager.default.removeItem(at: tmp)
             throw error
         }
-        savedSnapshot = snapshot
+        // 已落盘：工作副本与源文件一致，标记为干净
+        savedSnapshot = SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs)
         item.isDirty = false
-        load()          // 重新载入已落盘文件，页数/尺寸与文件一致
-        replan()
+        version &+= 1
+    }
+
+    /// 打印用 PDF 数据（带章与水印）
+    func printingData() async -> Data? {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("print-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            try await export(to: tmp)
+            return try Data(contentsOf: tmp)
+        } catch {
+            errorMessage = "生成打印数据失败：\(error.localizedDescription)"
+            return nil
+        }
     }
 
     /// 当前页导出 PNG
@@ -308,8 +674,8 @@ final class DocumentSession: ObservableObject {
         let placements = plan.placements.filter { $0.pageIndex == index }
         guard let seals = try? makeSealImages() else { return nil }
         let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: index,
-                                       scale: scale, placements: placements, seals: seals,
-                                       watermark: watermarkEnabled ? watermark : nil)
+                                       scale: scale, placements: placements,
+                                       seals: seals, watermark: watermarkEnabled ? watermark : nil)
         return await withCheckedContinuation { cont in
             renderQueue.async { cont.resume(returning: PageRenderer.pngData(input)) }
         }
