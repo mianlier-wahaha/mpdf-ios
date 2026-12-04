@@ -19,46 +19,44 @@ struct WorkspaceView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if mode == .pages {
-                PageManagerView(session: session)
-            } else {
-                PageCanvasView(session: session,
-                               mode: mode,
-                               placingSealID: mode == .stamp ? placingSealID : nil,
-                               currentPage: $currentPage)
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                modeBar
 
-                if mode == .preview {
-                    VStack(spacing: 0) {
-                        ThumbnailStrip(session: session, currentPage: $currentPage)
-                        Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textSub)
-                            .padding(.bottom, 6)
-                    }
-                    .background(Theme.card)
+                if mode == .pages {
+                    PageManagerView(session: session)
                 } else {
-                    StampPanelView(session: session, library: library,
-                                   placingSealID: $placingSealID,
-                                   onDone: { mode = .preview })
-                        .frame(maxHeight: 372)
+                    PageCanvasView(session: session,
+                                   mode: mode,
+                                   placingSealID: mode == .stamp ? placingSealID : nil,
+                                   currentPage: $currentPage)
+
+                    if mode == .preview {
+                        VStack(spacing: 0) {
+                            ThumbnailStrip(session: session, currentPage: $currentPage)
+                            Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textSub)
+                                .padding(.bottom, 6)
+                        }
+                        .background(Theme.card)
+                    } else {
+                        // 面板高度随内容自适应，上限为可视区的一半
+                        StampPanelView(session: session, library: library,
+                                       placingSealID: $placingSealID,
+                                       maxPanelHeight: geo.size.height * 0.5,
+                                       onDone: { mode = .preview })
+                    }
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .themedBackground()
         .navigationTitle(session.item.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("", selection: $mode) {
-                    ForEach(WorkspaceMode.allCases, id: \.self) { m in
-                        Text(m.rawValue).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 210)
-            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { session.undo() } label: {
                     Image(systemName: "arrow.uturn.backward")
@@ -84,6 +82,12 @@ struct WorkspaceView: View {
         .onAppear {
             store.markOpened(session.item)
             if placingSealID == nil { placingSealID = library.seals.first?.id }
+            // 调试：--demo-stamps 自动落一枚骑缝章 + 一枚正文章，用于核对叠加层几何
+            if ProcessInfo.processInfo.arguments.contains("--demo-stamps"),
+               let seal = library.seals.first, session.qifeng.isEmpty, session.body.isEmpty {
+                session.addQifeng(seal: seal)
+                session.addBody(seal: seal, pageIndex: 0, anchorX: 0.3, anchorY: 0.78)
+            }
         }
         .onChange(of: session.item.isDirty) { _, dirty in
             store.setDirty(dirty, for: session.item.id)
@@ -98,5 +102,20 @@ struct WorkspaceView: View {
         } message: {
             Text(session.errorMessage ?? "")
         }
+    }
+
+    /// 分段切换条：放在内容区顶部，不再挤占导航栏（原先与右侧三个按钮互相干涉）
+    private var modeBar: some View {
+        Picker("", selection: $mode) {
+            ForEach(WorkspaceMode.allCases, id: \.self) { m in
+                Text(m.rawValue).tag(m)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, Theme.pad)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(Theme.card)
+        .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .bottom)
     }
 }

@@ -5,29 +5,52 @@ struct StampPanelView: View {
     @ObservedObject var session: DocumentSession
     @ObservedObject var library: SealLibrary
     @Binding var placingSealID: UUID?
+    /// 面板可用高度上限（由 WorkspaceView 按可视区给出）；内容不足时按内容收缩
+    var maxPanelHeight: CGFloat = 372
     /// 点「应用到 N 页 / 完成」后回调（WorkspaceView 切回预览）
     var onDone: () -> Void = {}
 
     @State private var tab = 0
     @State private var selectedQifengID: UUID?
+    @State private var headerH: CGFloat = 0
+    @State private var paramsH: CGFloat = 0
+    @State private var buttonH: CGFloat = 0
+
+    /// 参数区可用高度 = 上限 - 固定头 - 底部按钮
+    private var paramsMax: CGFloat {
+        max(72, maxPanelHeight - headerH - buttonH - 10)
+    }
+
+    private var paramsHeight: CGFloat {
+        paramsH <= 0 ? min(paramsMax, 200) : min(paramsH, paramsMax)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("骑缝章").tag(0)
-                Text("正文章").tag(1)
-                Text("水印").tag(2)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
+            // 固定头：分段 + 印章条（始终可见）
+            VStack(spacing: 0) {
+                Picker("", selection: $tab) {
+                    Text("骑缝章").tag(0)
+                    Text("正文章").tag(1)
+                    Text("水印").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
 
-            switch tab {
-            case 0: qifengSection
-            case 1: bodySection
-            default: watermarkSection
+                if tab != 2 { sealStrip }
             }
+            .background(HeightProbe<PanelHeaderKey>())
 
+            // 参数区：内容不超高时贴合内容，超高则内部滚动
+            ScrollView(.vertical, showsIndicators: false) {
+                paramsArea
+                    .background(HeightProbe<PanelParamsKey>())
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: paramsHeight)
+
+            // 主按钮固定在面板最底部，永远不会被下面的胶囊盖住
             if showsApplyButton {
                 Button {
                     session.endLive()
@@ -41,11 +64,15 @@ struct StampPanelView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
                 .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.top, 8)
                 .padding(.bottom, 10)
+                .background(HeightProbe<PanelButtonKey>())
             }
         }
         .background(Theme.card)
+        .onPreferenceChange(PanelHeaderKey.self) { headerH = $0 }
+        .onPreferenceChange(PanelParamsKey.self) { paramsH = $0 }
+        .onPreferenceChange(PanelButtonKey.self) { buttonH = $0 }
         .onAppear {
             if placingSealID == nil { placingSealID = library.seals.first?.id }
             if selectedQifengID == nil { selectedQifengID = session.qifeng.first?.id }
@@ -54,6 +81,15 @@ struct StampPanelView: View {
             if session.qifeng.first(where: { $0.id == selectedQifengID }) == nil {
                 selectedQifengID = session.qifeng.first?.id
             }
+        }
+    }
+
+    @ViewBuilder
+    private var paramsArea: some View {
+        switch tab {
+        case 0: qifengSection
+        case 1: bodySection
+        default: watermarkSection
         }
     }
 
@@ -104,8 +140,6 @@ struct StampPanelView: View {
 
     private var qifengSection: some View {
         VStack(spacing: 0) {
-            sealStrip
-
             if session.qifeng.isEmpty {
                 Button {
                     let seal = placingSealID.flatMap { library.seal(id: $0) } ?? library.seals.first
@@ -278,8 +312,6 @@ struct StampPanelView: View {
 
     private var bodySection: some View {
         VStack(spacing: 0) {
-            sealStrip
-
             if let st = session.selectedBody {
                 VStack(spacing: 2) {
                     ParamSlider(title: "旋转",
@@ -407,6 +439,32 @@ struct StampPanelView: View {
                     var c = session.watermark; c.rotation = CGFloat(v)
                     session.setWatermark(c, enabled: session.watermarkEnabled)
                 })
+    }
+}
+
+// MARK: - 高度探针（面板自适应高度用）
+
+struct PanelHeaderKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+struct PanelParamsKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+struct PanelButtonKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// 把自己被分配到的理想高度上报出去（放在 ScrollView 内容里即可量到未压缩的高度）
+struct HeightProbe<Key: PreferenceKey>: View where Key.Value == CGFloat {
+    var body: some View {
+        GeometryReader { g in
+            Color.clear.preference(key: Key.self, value: g.size.height)
+        }
     }
 }
 

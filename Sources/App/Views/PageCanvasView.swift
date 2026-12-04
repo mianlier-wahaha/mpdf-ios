@@ -83,8 +83,10 @@ private struct PageCell: View {
         cellWidth * pageSize.height / max(pageSize.width, 1)
     }
 
+    private var cellSize: CGSize { CGSize(width: cellWidth, height: cellHeight) }
+
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -96,11 +98,24 @@ private struct PageCell: View {
                     .overlay(ProgressView())
             }
 
+            // 叠加层：绘制顺序与导出完全一致（水印在章之下）。
+            // 全部走 SwiftUI 实时绘制，参数一变立刻动，不再重渲整页位图。
+            if session.watermarkEnabled {
+                WatermarkOverlay(config: session.watermark,
+                                 pageSize: pageSize,
+                                 cellSize: cellSize)
+            }
+            ForEach(Array(session.placements(forPage: index).enumerated()), id: \.offset) { _, pl in
+                StampOverlay(placement: pl,
+                             image: session.sealImage(forKey: pl.sealKey),
+                             cellSize: cellSize)
+            }
+
             if mode == .stamp {
                 ForEach(session.body.filter { $0.pageIndex == index }) { st in
                     BodyStampHandle(stamp: st,
                                     pageSize: pageSize,
-                                    cellSize: CGSize(width: cellWidth, height: cellHeight),
+                                    cellSize: cellSize,
                                     session: session)
                 }
             }
@@ -117,8 +132,9 @@ private struct PageCell: View {
                             anchorX: Double(location.x / cellWidth),
                             anchorY: Double(location.y / cellHeight))
         }
-        .task(id: "\(index)-\(session.version)") {
-            image = await session.pageImage(index: index, width: cellWidth)
+        // 底图只跟文档代数有关：改章参数不会让这里重跑
+        .task(id: "\(index)-\(session.docGeneration)-\(Int(cellWidth))") {
+            image = await session.basePage(index: index, width: cellWidth)
         }
     }
 
@@ -129,6 +145,84 @@ private struct PageCell: View {
             if abs(point.x - cx) < 44, abs(point.y - cy) < 44 { return true }
         }
         return false
+    }
+}
+
+/// 单枚贴片的预览叠加层：按 destNorm 定位、按 source 裁章图，几何与 PDFExporter.drawPlacement 一致
+private struct StampOverlay: View {
+    let placement: StampPlacement
+    let image: CGImage?
+    let cellSize: CGSize
+
+    var body: some View {
+        if let image {
+            let rect = CGRect(x: placement.destNorm.minX * cellSize.width,
+                              y: placement.destNorm.minY * cellSize.height,
+                              width: placement.destNorm.width * cellSize.width,
+                              height: placement.destNorm.height * cellSize.height)
+            let iw = CGFloat(image.width), ih = CGFloat(image.height)
+            let crop = CGRect(x: placement.source.minX * iw,
+                              y: placement.source.minY * ih,
+                              width: max(1, placement.source.width * iw),
+                              height: max(1, placement.source.height * ih))
+                .intersection(CGRect(x: 0, y: 0, width: iw, height: ih))
+            if !crop.isEmpty, let piece = image.cropping(to: crop) {
+                Image(decorative: piece, scale: 1, orientation: .up)
+                    .resizable()
+                    .interpolation(.medium)
+                    .frame(width: max(rect.width, 0.5), height: max(rect.height, 0.5))
+                    .rotationEffect(.degrees(placement.rotation))
+                    .opacity(Double(placement.opacity))
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// 水印预览叠加层：复用 SealCore 的 WatermarkRenderer（同一份绘制代码，保证所见即所得）
+struct WatermarkOverlay: UIViewRepresentable {
+    let config: WatermarkConfig
+    let pageSize: CGSize
+    let cellSize: CGSize
+
+    func makeUIView(context: Context) -> WatermarkCanvasView {
+        let v = WatermarkCanvasView()
+        v.isUserInteractionEnabled = false
+        v.isOpaque = false
+        v.backgroundColor = .clear
+        v.contentMode = .redraw
+        return v
+    }
+
+    func updateUIView(_ v: WatermarkCanvasView, context: Context) {
+        v.apply(config: config, pageSize: pageSize)
+    }
+}
+
+/// 水印绘制宿主：参数一变就 setNeedsDisplay，同步重绘（纯文本，无需重渲 PDF 页）
+final class WatermarkCanvasView: UIView {
+    private var config = WatermarkConfig(text: "")
+    private var pageSize: CGSize = .zero
+
+    func apply(config: WatermarkConfig, pageSize: CGSize) {
+        guard config != self.config || pageSize != self.pageSize else { return }
+        self.config = config
+        self.pageSize = pageSize
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !config.isEmpty, pageSize.width > 1, pageSize.height > 1,
+              bounds.width > 1, bounds.height > 1,
+              let c = UIGraphicsGetCurrentContext() else { return }
+        c.saveGState()
+        // UIKit 画布 y 向下、WatermarkRenderer 约定 y 向上：缩放到页面 pt 空间后翻转
+        c.scaleBy(x: bounds.width / pageSize.width, y: bounds.height / pageSize.height)
+        c.translateBy(x: 0, y: pageSize.height)
+        c.scaleBy(x: 1, y: -1)
+        WatermarkRenderer.draw(config, in: c, pageSize: pageSize)
+        c.restoreGState()
     }
 }
 
@@ -248,6 +342,8 @@ private struct ThumbnailCell: View {
                 .font(.caption2)
                 .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
         }
-        .task { image = await session.thumbnail(index: index, width: width * 2) }
+        .task(id: "\(index)-\(session.docGeneration)") {
+            image = await session.thumbnail(index: index, width: width * 2)
+        }
     }
 }

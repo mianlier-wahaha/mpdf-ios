@@ -57,7 +57,7 @@ public struct WatermarkConfig: Equatable {
         self.offsetYmm = offsetYmm
     }
 
-    var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || opacity <= 0 }
+    public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || opacity <= 0 }
 }
 
 /// 水印绘制引擎：导出与预览共用，保证所见即所得。

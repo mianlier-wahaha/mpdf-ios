@@ -29,6 +29,13 @@ final class DocumentSession: ObservableObject {
     @Published private(set) var plan = StampPlanner.Plan(placements: [], sealKeys: [:], missing: [])
     /// plan / 文档变化计数，视图据此失效渲染缓存
     @Published private(set) var version = 0
+    /// 文档数据代数：只有页面结构/内容变化（页面操作、撤销回滚、转黑白）才 +1。
+    /// 底图缓存按它失效，印章参数变化不再冲掉底图——这是滑杆跟手的关键。
+    @Published private(set) var docGeneration = 0
+    /// 按页分组的贴片，供预览叠加层直接取用（避免每格全量 filter）
+    @Published private(set) var placementsByPage: [Int: [StampPlacement]] = [:]
+    /// placement.sealKey → 章图（预览叠加层用）
+    @Published private(set) var sealImages: [Int: CGImage] = [:]
     @Published var selectedBodyID: UUID?
     @Published var errorMessage: String?
     @Published private(set) var isExporting = false
@@ -42,9 +49,18 @@ final class DocumentSession: ObservableObject {
     private var undoStack: [SessionSnapshot] = []
     private var redoStack: [SessionSnapshot] = []
     private var savedSnapshot: SessionSnapshot
-    private var imageCache: [Int: UIImage] = [:]
-    private var thumbCache: [Int: UIImage] = [:]
     private let renderQueue = DispatchQueue(label: "mpdf.ios.render", qos: .userInitiated)
+
+    /// 底图缓存键：页码 + 像素宽 + 文档代数
+    private struct BaseKey: Hashable {
+        let index: Int
+        let pixelWidth: Int
+        let generation: Int
+    }
+    private var baseCache: [BaseKey: UIImage] = [:]
+    private var baseOrder: [BaseKey] = []
+    /// 同一键的渲染去重：多个格子同时要同一页只渲一次
+    private var baseInFlight: [BaseKey: Task<UIImage?, Never>] = [:]
 
     var sourceURL: URL { DocumentStore.documentsDir.appendingPathComponent(item.fileName) }
     /// 工作副本：所有页面操作改它，保存时才覆盖源文件
@@ -110,6 +126,12 @@ final class DocumentSession: ObservableObject {
         if !keepPageIDs || pageIDs.count != sizes.count {
             pageIDs = (0..<sizes.count).map { _ in UUID() }
         }
+        // 文档内容变了：底图全部作废
+        docGeneration &+= 1
+        baseCache.removeAll()
+        baseOrder.removeAll()
+        baseInFlight.removeAll()
+        baseBytes = 0
         replan()
     }
 
@@ -134,9 +156,18 @@ final class DocumentSession: ObservableObject {
         var seals: [UUID: SealAsset] = [:]
         for s in library.seals { seals[s.id] = s }
         plan = StampPlanner.plan(pageSizes: pageSizes, qifeng: qifeng, body: body, seals: seals)
+
+        var byPage: [Int: [StampPlacement]] = [:]
+        for p in plan.placements { byPage[p.pageIndex, default: []].append(p) }
+        placementsByPage = byPage
+
+        var imgs: [Int: CGImage] = [:]
+        for (id, k) in plan.sealKeys {
+            if let img = library.image(for: id) { imgs[k] = img }
+        }
+        sealImages = imgs
+
         version &+= 1
-        imageCache.removeAll()
-        thumbCache.removeAll()
         item.isDirty = isDirty
     }
 
@@ -277,8 +308,8 @@ final class DocumentSession: ObservableObject {
     func setWatermark(_ cfg: WatermarkConfig, enabled: Bool) {
         watermark = cfg
         watermarkEnabled = enabled
+        // 水印改由预览叠加层实时绘制，不再重渲底图
         version &+= 1
-        imageCache.removeAll()
     }
 
     // MARK: - 页面操作
@@ -562,41 +593,73 @@ final class DocumentSession: ObservableObject {
 
     // MARK: - 渲染
 
-    /// 页面位图（带章与水印）。width 为屏幕点宽；按 2x 渲染保证清晰
-    func pageImage(index: Int, width: CGFloat) async -> UIImage? {
-        if let cached = imageCache[index] { return cached }
+    /// 并发闸门：限制同时渲染的页数，避免快速滚动/操作时把内存和 CPU 打满
+    private static let gate = RenderGate(maxConcurrent: 3)
+
+    /// 页面底图（**不含章与水印**）。按「页码 + 像素宽 + 文档代数」缓存并去重。
+    /// 章与水印由预览叠加层实时绘制，所以拖滑杆/挪章不会触发任何重渲染。
+    func basePage(index: Int, width: CGFloat) async -> UIImage? {
+        await baseImage(index: index, scale: max(2, UIScreen.main.scale))
+    }
+
+    /// 页面缩略图（不含章），与底图共用缓存
+    func thumbnail(index: Int, width: CGFloat) async -> UIImage? {
+        guard index >= 0, index < pageSizes.count else { return nil }
+        return await baseImage(index: index, scale: width / max(pageSizes[index].width, 1))
+    }
+
+    private func baseImage(index: Int, scale: CGFloat) async -> UIImage? {
         guard let cgDoc, index >= 0, index < pageSizes.count else { return nil }
-        let scale = max(2, UIScreen.main.scale) * max(1, width / 320)
-        let placements = plan.placements.filter { $0.pageIndex == index }
-        var seals: [Int: CGImage] = [:]
-        for (id, k) in plan.sealKeys {
-            if let img = library.image(for: id) { seals[k] = img }
-        }
+        let key = BaseKey(index: index,
+                          pixelWidth: Int((pageSizes[index].width * scale).rounded()),
+                          generation: docGeneration)
+        if let cached = baseCache[key] { return cached }
+        if let running = baseInFlight[key] { return await running.value }
+
         let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: index,
-                                       scale: scale, placements: placements,
-                                       seals: seals, watermark: watermarkEnabled ? watermark : nil)
-        let v = version
-        let img: UIImage? = await withCheckedContinuation { cont in
-            renderQueue.async { cont.resume(returning: PageRenderer.render(input)) }
+                                       scale: scale, placements: [], seals: [:], watermark: nil)
+        let gate = Self.gate
+        let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
+            await gate.acquire()
+            var out: UIImage?
+            if !Task.isCancelled { out = PageRenderer.render(input) }
+            await gate.release()
+            return out
         }
-        if let img, v == version { imageCache[index] = img }
+        baseInFlight[key] = task
+        let img = await task.value
+        baseInFlight[key] = nil
+        if let img { storeBase(img, for: key) }
         return img
     }
 
-    /// 页面缩略图（不带章），带缓存
-    func thumbnail(index: Int, width: CGFloat) async -> UIImage? {
-        if let cached = thumbCache[index] { return cached }
-        guard let cgDoc, index >= 0, index < pageSizes.count else { return nil }
-        let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: index,
-                                       scale: width / max(pageSizes[index].width, 1),
-                                       placements: [], seals: [:], watermark: nil)
-        let v = version
-        let img: UIImage? = await withCheckedContinuation { cont in
-            renderQueue.async { cont.resume(returning: PageRenderer.render(input)) }
+    /// 按内存预算淘汰最旧的底图（预览页位图每张约 18 MB，不能按张数放开）
+    private func storeBase(_ img: UIImage, for key: BaseKey) {
+        let bytes = Self.byteCount(of: img)
+        if baseCache[key] == nil { baseOrder.append(key) }
+        baseCache[key] = img
+        baseBytes += bytes
+        while baseBytes > Self.baseCacheBudget, let old = baseOrder.first {
+            baseOrder.removeFirst()
+            if let dropped = baseCache.removeValue(forKey: old) {
+                baseBytes -= Self.byteCount(of: dropped)
+            }
         }
-        if let img, v == version { thumbCache[index] = img }
-        return img
     }
+
+    private static let baseCacheBudget = 160 << 20   // 160 MB
+    private var baseBytes = 0
+
+    private static func byteCount(of img: UIImage) -> Int {
+        guard let cg = img.cgImage else { return 0 }
+        return cg.width * cg.height * 4
+    }
+
+    /// 预览叠加层：某页的贴片
+    func placements(forPage index: Int) -> [StampPlacement] { placementsByPage[index] ?? [] }
+
+    /// 预览叠加层：某个 sealKey 对应的章图
+    func sealImage(forKey key: Int) -> CGImage? { sealImages[key] }
 
     // MARK: - 导出
 
@@ -689,4 +752,26 @@ private struct ExportJob: @unchecked Sendable {
     let placements: [StampPlacement]
     let seals: [Int: CGImage]
     let watermark: WatermarkConfig?
+}
+
+/// 渲染并发闸门：限制同时进行的页面渲染数，超出的排队等待（不堆积内存）
+actor RenderGate {
+    private var permits: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int) { permits = max(1, maxConcurrent) }
+
+    func acquire() async {
+        if permits > 0 { permits -= 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if let next = waiters.first {
+            waiters.removeFirst()
+            next.resume()
+        } else {
+            permits += 1
+        }
+    }
 }

@@ -19,6 +19,7 @@ enum PageRenderer {
     }
 
     static func render(_ input: Input) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         guard let page = input.cgDoc.page(at: input.pageIndex + 1) else { return nil }
         let (angle, size, mb) = PageBox.rotationAndSize(of: page)
         guard size.width > 1, size.height > 1 else { return nil }
@@ -45,6 +46,9 @@ enum PageRenderer {
             ctx.drawPDFPage(page)
             ctx.restoreGState()
         }
+
+        // 画完底页后可能被取消（列表已滚走 / 参数已变），丢弃结果省掉后续合成
+        guard !Task.isCancelled else { return nil }
 
         if let wm = input.watermark {
             WatermarkRenderer.draw(wm, in: ctx, pageSize: size)

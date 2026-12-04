@@ -246,7 +246,7 @@ private struct PageGridCell: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(selected ? Theme.accent : Theme.textSub)
         }
-        .task(id: session.version) {
+        .task(id: session.docGeneration) {
             image = await session.thumbnail(index: index, width: 240)
         }
     }
