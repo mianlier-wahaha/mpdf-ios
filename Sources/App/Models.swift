@@ -32,7 +32,7 @@ struct QifengInstance: Identifiable, Codable, Hashable {
     var edge: SeamEdge = .right
     var firstPage: Int = 0
     var lastPage: Int = 0
-    /// 沿缝偏移（归一化，正值向页心）
+    /// 沿缝（垂直）偏移，归一化到页高：0 = 页面垂直居中，正值向下、负值向上
     var offset: Double = 0
     var firstPageLarger: Bool = true
     var firstPageRatio: Double = 0.25

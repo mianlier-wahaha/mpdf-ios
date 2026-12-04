@@ -21,8 +21,9 @@ struct StampPanelView: View {
         max(72, maxPanelHeight - headerH - buttonH - 10)
     }
 
+    /// 参数区实际高度：贴合内容，超出上限则内部滚动
     private var paramsHeight: CGFloat {
-        paramsH <= 0 ? min(paramsMax, 200) : min(paramsH, paramsMax)
+        min(paramsH > 0 ? paramsH : 180, paramsMax)
     }
 
     var body: some View {
@@ -42,10 +43,17 @@ struct StampPanelView: View {
             }
             .background(HeightProbe<PanelHeaderKey>())
 
-            // 参数区：内容不超高时贴合内容，超高则内部滚动
+            // 零高度测量层：量出参数内容的理想高度（不占位、不可见、不可点）
+            paramsArea
+                .fixedSize(horizontal: false, vertical: true)
+                .background(HeightReader { paramsH = $0 })
+                .frame(height: 0, alignment: .top)
+                .clipped()
+                .allowsHitTesting(false)
+
+            // 参数区：内容不超高时贴合内容（不留空），超高则内部滚动
             ScrollView(.vertical, showsIndicators: false) {
                 paramsArea
-                    .background(HeightProbe<PanelParamsKey>())
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: paramsHeight)
@@ -71,7 +79,6 @@ struct StampPanelView: View {
         }
         .background(Theme.card)
         .onPreferenceChange(PanelHeaderKey.self) { headerH = $0 }
-        .onPreferenceChange(PanelParamsKey.self) { paramsH = $0 }
         .onPreferenceChange(PanelButtonKey.self) { buttonH = $0 }
         .onAppear {
             if placingSealID == nil { placingSealID = library.seals.first?.id }
@@ -246,10 +253,15 @@ struct StampPanelView: View {
                 .font(.caption)
             }
 
+            // 偏移 0 = 页面垂直居中；正值向下、负值向上，滑杆居中即可上下都能调
             ParamSlider(title: "上下偏移",
                         value: liveBinding(inst, \.offset),
-                        range: 0...0.4,
-                        format: { String(format: "%.0f%%", $0 * 100) },
+                        range: -0.5...0.5,
+                        format: { v in
+                            let p = Int((v * 100).rounded())
+                            if p == 0 { return "居中" }
+                            return p > 0 ? "下 \(p)%" : "上 \(-p)%"
+                        },
                         onCommit: { session.endLive() })
 
             ParamSlider(title: "章高",
@@ -449,11 +461,6 @@ struct PanelHeaderKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-struct PanelParamsKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 struct PanelButtonKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -464,6 +471,19 @@ struct HeightProbe<Key: PreferenceKey>: View where Key.Value == CGFloat {
     var body: some View {
         GeometryReader { g in
             Color.clear.preference(key: Key.self, value: g.size.height)
+        }
+    }
+}
+
+/// 把自己被分配到的高度上报出去（经典 onAppear/onChange 读法，比 PreferenceKey 可靠）
+struct HeightReader: View {
+    let onChange: (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            Color.clear
+                .onAppear { onChange(g.size.height) }
+                .onChange(of: g.size.height) { _, h in onChange(h) }
         }
     }
 }

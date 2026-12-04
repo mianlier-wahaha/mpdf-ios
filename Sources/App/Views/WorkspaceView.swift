@@ -24,7 +24,10 @@ struct WorkspaceView: View {
                 modeBar
 
                 if mode == .pages {
-                    PageManagerView(session: session)
+                    PageManagerView(session: session) { i in
+                        currentPage = i
+                        mode = .preview
+                    }
                 } else {
                     PageCanvasView(session: session,
                                    mode: mode,
@@ -53,6 +56,7 @@ struct WorkspaceView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .themedBackground()
+        .background(SwipeBackDisabler())
         .navigationTitle(session.item.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

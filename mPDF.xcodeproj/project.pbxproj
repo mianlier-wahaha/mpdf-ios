@@ -27,6 +27,7 @@
 		765E5D9BD156750B59CEB206 /* SealLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9243DC288B31889791445884 /* SealLibraryView.swift */; };
 		4F6614167FB485CD90DE293C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0BA4D00DF37A91C90E73513 /* SettingsView.swift */; };
 		383F90860E7388BDD3B3810A /* StampPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00D0FD0CC124957525DB247 /* StampPanelView.swift */; };
+		9082D6D0E20D89885EA5385E /* SwipeBackDisabler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC09B24739A96CE1DD166069 /* SwipeBackDisabler.swift */; };
 		8F7B164D719C2E8F9CB3A94D /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B394110F356F74D9E5F63B5D /* WorkspaceView.swift */; };
 		F2549444DD5EDC3E246E5102 /* mPDFApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 570A32CE6968B3D14E764150 /* mPDFApp.swift */; };
 		5DDBF56ADE2A3FA417AF0D28 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC13B5EC966CE305A2FA173A /* Assets.xcassets */; };
@@ -53,6 +54,7 @@
 		9243DC288B31889791445884 /* SealLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SealLibraryView.swift"; sourceTree = "<group>"; };
 		B0BA4D00DF37A91C90E73513 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		D00D0FD0CC124957525DB247 /* StampPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StampPanelView.swift"; sourceTree = "<group>"; };
+		CC09B24739A96CE1DD166069 /* SwipeBackDisabler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwipeBackDisabler.swift"; sourceTree = "<group>"; };
 		B394110F356F74D9E5F63B5D /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceView.swift"; sourceTree = "<group>"; };
 		570A32CE6968B3D14E764150 /* mPDFApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "mPDFApp.swift"; sourceTree = "<group>"; };
 		AC13B5EC966CE305A2FA173A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 				9243DC288B31889791445884 /* SealLibraryView.swift */,
 				B0BA4D00DF37A91C90E73513 /* SettingsView.swift */,
 				D00D0FD0CC124957525DB247 /* StampPanelView.swift */,
+				CC09B24739A96CE1DD166069 /* SwipeBackDisabler.swift */,
 				B394110F356F74D9E5F63B5D /* WorkspaceView.swift */,
 			);
 			path = "Views";
@@ -240,6 +243,7 @@
 				765E5D9BD156750B59CEB206 /* SealLibraryView.swift */,
 				4F6614167FB485CD90DE293C /* SettingsView.swift */,
 				383F90860E7388BDD3B3810A /* StampPanelView.swift */,
+				9082D6D0E20D89885EA5385E /* SwipeBackDisabler.swift */,
 				8F7B164D719C2E8F9CB3A94D /* WorkspaceView.swift */,
 				F2549444DD5EDC3E246E5102 /* mPDFApp.swift */,
 			);

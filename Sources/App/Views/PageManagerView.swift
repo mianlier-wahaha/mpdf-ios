@@ -1,12 +1,16 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 页面管理：3 列缩略图网格、点选多选、长按拖拽排序、底部操作栏
+/// 页面管理：3 列缩略图网格、选择工具条、点选多选、长按拖拽排序、底部操作栏
 struct PageManagerView: View {
     @ObservedObject var session: DocumentSession
     @EnvironmentObject private var store: DocumentStore
+    /// 非选择态下点某页 → 跳到预览该页
+    var onOpenPage: (Int) -> Void = { _ in }
 
     @State private var selection: Set<Int> = []
+    /// 是否处于「选择」态：开启后点选页面才改选中，否则点页面跳到预览
+    @State private var isSelecting = false
     @State private var message: String?
     @State private var showInsertFile = false
     @State private var confirmDelete = false
@@ -16,6 +20,10 @@ struct PageManagerView: View {
                            GridItem(.flexible(), spacing: 10),
                            GridItem(.flexible(), spacing: 10)]
 
+    private var isAllSelected: Bool {
+        session.pageCount > 0 && selection.count == session.pageCount
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -24,7 +32,7 @@ struct PageManagerView: View {
                     ForEach(0..<session.pageCount, id: \.self) { i in
                         PageGridCell(index: i, session: session,
                                      selected: selection.contains(i))
-                            .onTapGesture { toggle(i) }
+                            .onTapGesture { tap(i) }
                             .draggable(String(i))
                             .dropDestination(for: String.self) { items, _ in
                                 guard let s = items.first.flatMap(Int.init), s != i,
@@ -76,21 +84,59 @@ struct PageManagerView: View {
     // MARK: - 顶部
 
     private var headerBar: some View {
-        HStack {
-            Text(selection.isEmpty ? "点选页面 · 长按拖动排序" : "已选 \(selection.count) 页")
-                .font(.subheadline)
-                .foregroundStyle(selection.isEmpty ? Theme.textSub : Theme.text)
-            Spacer()
-            if session.isBusy { ProgressView().controlSize(.small) }
-            Button(selection.count == session.pageCount && session.pageCount > 0 ? "取消全选" : "全选") {
-                if selection.count == session.pageCount { selection.removeAll() }
-                else { selection = Set(0..<session.pageCount) }
+        VStack(spacing: 8) {
+            HStack {
+                Text(hintText)
+                    .font(.subheadline)
+                    .foregroundStyle(selection.isEmpty ? Theme.textSub : Theme.text)
+                Spacer()
+                if session.isBusy { ProgressView().controlSize(.small) }
             }
-            .font(.subheadline)
-            .tint(Theme.accent)
+
+            // 选择工具条：选择 / 奇数页 / 偶数页 / 全选
+            HStack(spacing: 8) {
+                SelectChip(title: "选择", active: isSelecting) {
+                    isSelecting.toggle()
+                    if !isSelecting { selection.removeAll() }
+                }
+                SelectChip(title: "奇数页") { selectPages(odd: true) }
+                SelectChip(title: "偶数页") { selectPages(odd: false) }
+                SelectChip(title: isAllSelected ? "取消全选" : "全选") { toggleAll() }
+                Spacer(minLength: 0)
+            }
         }
         .padding(.horizontal, Theme.pad)
-        .padding(.vertical, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+    }
+
+    private var hintText: String {
+        if !selection.isEmpty { return "已选 \(selection.count) 页" }
+        return isSelecting ? "点选页面 · 长按拖动排序" : "点页面可跳转预览 · 长按拖动排序"
+    }
+
+    /// 奇数页 = 第 1、3、5… 页（0-based 偶数下标）；偶数页反之
+    private func selectPages(odd: Bool) {
+        let picks = (0..<session.pageCount).filter { ($0 % 2 == 0) == odd }
+        selection = Set(picks)
+        isSelecting = true
+    }
+
+    private func toggleAll() {
+        if isAllSelected {
+            selection.removeAll()
+        } else {
+            selection = Set(0..<session.pageCount)
+            isSelecting = true
+        }
+    }
+
+    private func tap(_ i: Int) {
+        guard isSelecting else {
+            onOpenPage(i)
+            return
+        }
+        toggle(i)
     }
 
     // MARK: - 底部操作栏
@@ -200,6 +246,32 @@ private struct ActionButton: View {
             .foregroundStyle(danger ? Theme.danger : Theme.text)
             .opacity(isEnabled ? 1 : 0.35)
         }
+    }
+}
+
+/// 顶部选择工具条上的胶囊按钮
+private struct SelectChip: View {
+    let title: String
+    var active: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(active ? Color.white : Theme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active ? Theme.accent : Theme.cardHi)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(active ? Theme.accent : Theme.stroke, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
