@@ -22,7 +22,7 @@ struct RootView: View {
     @EnvironmentObject private var store: DocumentStore
 
     /// 调试：--open-pages / --open-stamp 直接进第一个文档的对应分段（仅用于截图核对）
-    private var debugMode: WorkspaceMode? {
+    private static var debugMode: WorkspaceMode? {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--open-pages") { return .pages }
         if args.contains("--open-stamp") { return .stamp }
@@ -36,17 +36,13 @@ struct RootView: View {
         return nil
     }
 
-    /// 调试：--open-doc 直接把第一个文档推进首页的导航栈（保留底部 TabView，用于核对遮挡）
+    /// 调试：--open-doc / --open-stamp / --open-pages 把首个文档推进首页导航栈。
+    /// 注意必须走「首页 → push 工作区」这条真实路径：早前调试入口把工作区直接当导航栈根，
+    /// 左上角就没有系统返回按钮，截图与真机实际表现不一致，容易误判。
     @State private var homePath: [DocumentItem] = []
 
     var body: some View {
-        if let mode = debugMode, let first = store.items.first {
-            NavigationStack {
-                WorkspaceView(item: first, library: library, initialMode: mode)
-            }
-        } else {
-            tabs
-        }
+        tabs
     }
 
     private var tabs: some View {
@@ -54,7 +50,8 @@ struct RootView: View {
             NavigationStack(path: $homePath) {
                 HomeView()
                     .navigationDestination(for: DocumentItem.self) { item in
-                        WorkspaceView(item: item, library: library)
+                        WorkspaceView(item: item, library: library,
+                                      initialMode: Self.debugMode ?? .preview)
                     }
             }
             .tabItem { Label("文档", systemImage: "doc.text") }
@@ -73,8 +70,11 @@ struct RootView: View {
             .tag(2)
         }
         .onAppear {
-            if ProcessInfo.processInfo.arguments.contains("--open-doc"),
-               homePath.isEmpty, let first = store.items.first {
+            let args = ProcessInfo.processInfo.arguments
+            let wantsDoc = args.contains("--open-doc")
+                || args.contains("--open-stamp")
+                || args.contains("--open-pages")
+            if wantsDoc, homePath.isEmpty, let first = store.items.first {
                 homePath = [first]
             }
         }
