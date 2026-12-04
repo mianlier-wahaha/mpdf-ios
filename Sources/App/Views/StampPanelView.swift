@@ -1,0 +1,450 @@
+import SwiftUI
+
+/// 盖章面板：骑缝章 / 正文章 / 水印
+struct StampPanelView: View {
+    @ObservedObject var session: DocumentSession
+    @ObservedObject var library: SealLibrary
+    @Binding var placingSealID: UUID?
+
+    @State private var tab = 0
+    @State private var selectedQifengID: UUID?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("骑缝章").tag(0)
+                Text("正文章").tag(1)
+                Text("水印").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            switch tab {
+            case 0: qifengSection
+            case 1: bodySection
+            default: watermarkSection
+            }
+        }
+        .background(.regularMaterial)
+        .onAppear {
+            if placingSealID == nil { placingSealID = library.seals.first?.id }
+            if selectedQifengID == nil { selectedQifengID = session.qifeng.first?.id }
+        }
+        .onChange(of: session.qifeng.count) { _, _ in
+            if session.qifeng.first(where: { $0.id == selectedQifengID }) == nil {
+                selectedQifengID = session.qifeng.first?.id
+            }
+        }
+    }
+
+    // MARK: - 印章条
+
+    private var sealStrip: some View {
+        Group {
+            if library.seals.isEmpty {
+                Text("印章库为空，先到「印章库」标签页导入一枚章")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(library.seals) { seal in
+                            SealChip(seal: seal,
+                                     image: library.image(for: seal.id),
+                                     selected: placingSealID == seal.id)
+                            .onTapGesture { placingSealID = seal.id }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+    }
+
+    // MARK: - 骑缝章
+
+    private var qifengSection: some View {
+        VStack(spacing: 0) {
+            sealStrip
+
+            if session.qifeng.isEmpty {
+                Button {
+                    let seal = placingSealID.flatMap { library.seal(id: $0) } ?? library.seals.first
+                    guard let seal else { return }
+                    session.addQifeng(seal: seal)
+                    selectedQifengID = session.qifeng.last?.id
+                } label: {
+                    Label("添加骑缝章", systemImage: "plus.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(library.seals.isEmpty)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(session.qifeng.enumerated()), id: \.element.id) { idx, inst in
+                            HStack(spacing: 4) {
+                                Text("骑缝 \(idx + 1) · \(inst.edge.label)")
+                                    .font(.caption)
+                                Button {
+                                    session.removeQifeng(id: inst.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color(.secondarySystemBackground))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(selectedQifengID == inst.id ? Color.accentColor : .clear,
+                                            lineWidth: 1.5)
+                            )
+                            .onTapGesture { selectedQifengID = inst.id }
+                        }
+                        Button {
+                            let seal = placingSealID.flatMap { library.seal(id: $0) } ?? library.seals.first
+                            guard let seal else { return }
+                            session.addQifeng(seal: seal)
+                            selectedQifengID = session.qifeng.last?.id
+                        } label: {
+                            Label("再加一条", systemImage: "plus")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+                }
+
+                if let id = selectedQifengID, let inst = session.qifeng.first(where: { $0.id == id }) {
+                    qifengParams(inst)
+                }
+            }
+        }
+    }
+
+    private func qifengParams(_ inst: QifengInstance) -> some View {
+        VStack(spacing: 2) {
+            ParamRow(title: "缝位") {
+                Picker("", selection: Binding(
+                    get: { inst.edge },
+                    set: { newEdge in
+                        var v = inst; v.edge = newEdge
+                        session.updateQifeng(v)
+                    }
+                )) {
+                    ForEach(SeamEdge.allCases) { e in Text(e.label).tag(e) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+            }
+
+            ParamRow(title: "页范围") {
+                HStack(spacing: 6) {
+                    Stepper("\(inst.firstPage + 1)", value: Binding(
+                        get: { inst.firstPage },
+                        set: { v in
+                            var n = inst
+                            n.firstPage = min(v, n.lastPage)
+                            session.updateQifeng(n)
+                        }), in: 0...max(session.pageCount - 1, 0))
+                    .fixedSize()
+                    Text("–")
+                    Stepper("\(inst.lastPage + 1)", value: Binding(
+                        get: { inst.lastPage },
+                        set: { v in
+                            var n = inst
+                            n.lastPage = max(v, n.firstPage)
+                            session.updateQifeng(n)
+                        }), in: 0...max(session.pageCount - 1, 0))
+                    .fixedSize()
+                }
+                .font(.caption)
+            }
+
+            ParamSlider(title: "上下偏移",
+                        value: liveBinding(inst, \.offset),
+                        range: 0...0.4,
+                        format: { String(format: "%.0f%%", $0 * 100) },
+                        onCommit: { session.endLive() })
+
+            ParamSlider(title: "章高",
+                        value: liveBinding(inst, \.heightCm),
+                        range: 1...12,
+                        format: { String(format: "%.1f cm", $0) },
+                        onCommit: { session.endLive() })
+
+            ParamRow(title: "首页占比加大") {
+                Toggle("", isOn: Binding(
+                    get: { inst.firstPageLarger },
+                    set: { v in
+                        var n = inst; n.firstPageLarger = v
+                        session.updateQifeng(n)
+                    }))
+                .labelsHidden()
+            }
+
+            if inst.firstPageLarger {
+                ParamSlider(title: "首页占比",
+                            value: liveBinding(inst, \.firstPageRatio),
+                            range: 0.05...0.6,
+                            format: { String(format: "%.0f%%", $0 * 100) },
+                            onCommit: { session.endLive() })
+                ParamRow(title: "内页占比控制") {
+                    Toggle("", isOn: Binding(
+                        get: { inst.middleRatioEnabled },
+                        set: { v in
+                            var n = inst; n.middleRatioEnabled = v
+                            session.updateQifeng(n)
+                        }))
+                    .labelsHidden()
+                }
+                if inst.middleRatioEnabled {
+                    ParamSlider(title: "内页占比",
+                                value: liveBinding(inst, \.middleRatio),
+                                range: 0.01...0.3,
+                                format: { String(format: "%.0f%%", $0 * 100) },
+                                onCommit: { session.endLive() })
+                }
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func liveBinding(_ inst: QifengInstance,
+                             _ kp: WritableKeyPath<QifengInstance, Double>) -> Binding<Double> {
+        Binding(
+            get: { session.qifeng.first(where: { $0.id == inst.id })?[keyPath: kp] ?? inst[keyPath: kp] },
+            set: { newValue in
+                guard var v = session.qifeng.first(where: { $0.id == inst.id }) else { return }
+                v[keyPath: kp] = newValue
+                session.beginLive()
+                session.updateQifengLive(v)
+            }
+        )
+    }
+
+    // MARK: - 正文章
+
+    private var bodySection: some View {
+        VStack(spacing: 0) {
+            sealStrip
+
+            if let st = session.selectedBody {
+                VStack(spacing: 2) {
+                    ParamSlider(title: "旋转",
+                                value: bodyLive(st, \.rotation),
+                                range: -180...180,
+                                format: { String(format: "%.0f°", $0) },
+                                onCommit: { session.endLive() })
+                    ParamSlider(title: "章高",
+                                value: bodyLive(st, \.heightCm),
+                                range: 1...12,
+                                format: { String(format: "%.1f cm", $0) },
+                                onCommit: { session.endLive() })
+                    ParamSlider(title: "不透明度",
+                                value: bodyLive(st, \.opacity),
+                                range: 0.2...1,
+                                format: { String(format: "%.0f%%", $0 * 100) },
+                                onCommit: { session.endLive() })
+                    HStack {
+                        Text("第 \(st.pageIndex + 1) 页")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(role: .destructive) {
+                            session.removeBody(id: st.id)
+                        } label: {
+                            Label("删除这枚章", systemImage: "trash")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+                }
+                .padding(.bottom, 10)
+            } else {
+                Text(session.body.isEmpty
+                     ? "选好印章后点击页面任意位置落章，可拖动调整位置"
+                     : "已放 \(session.body.count) 枚 · 点击页面上的章可继续调整")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+            }
+        }
+    }
+
+    private func bodyLive(_ st: BodyStamp,
+                          _ kp: WritableKeyPath<BodyStamp, Double>) -> Binding<Double> {
+        Binding(
+            get: { session.body.first(where: { $0.id == st.id })?[keyPath: kp] ?? st[keyPath: kp] },
+            set: { newValue in
+                guard var v = session.body.first(where: { $0.id == st.id }) else { return }
+                v[keyPath: kp] = newValue
+                session.beginLive()
+                session.updateBody(v, record: false)
+            }
+        )
+    }
+
+    // MARK: - 水印
+
+    private var watermarkSection: some View {
+        VStack(spacing: 2) {
+            ParamRow(title: "启用水印") {
+                Toggle("", isOn: Binding(
+                    get: { session.watermarkEnabled },
+                    set: { session.setWatermark(session.watermark, enabled: $0) }))
+                .labelsHidden()
+            }
+            ParamRow(title: "文字") {
+                TextField("水印内容", text: Binding(
+                    get: { session.watermark.text },
+                    set: { t in
+                        var c = session.watermark; c.text = t
+                        session.setWatermark(c, enabled: session.watermarkEnabled)
+                    }))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 180)
+            }
+            ParamSlider(title: "字号", value: wmFontSize, range: 12...120,
+                        format: { String(format: "%.0f pt", $0) })
+            ParamSlider(title: "透明度", value: wmOpacity, range: 0.02...0.5,
+                        format: { String(format: "%.0f%%", $0 * 100) })
+            ParamSlider(title: "旋转", value: wmRotation, range: 0...90,
+                        format: { String(format: "%.0f°", $0) })
+            ParamRow(title: "模式") {
+                Picker("", selection: Binding(
+                    get: { session.watermark.mode },
+                    set: { m in
+                        var c = session.watermark; c.mode = m
+                        session.setWatermark(c, enabled: session.watermarkEnabled)
+                    })) {
+                    Text("单行").tag(WatermarkConfig.Mode.single)
+                    Text("两行").tag(WatermarkConfig.Mode.twoRows)
+                    Text("平铺").tag(WatermarkConfig.Mode.tiled)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+            }
+        }
+        .padding(.bottom, 10)
+    }
+
+    private var wmFontSize: Binding<Double> {
+        Binding(get: { Double(session.watermark.fontSize) },
+                set: { v in
+                    var c = session.watermark; c.fontSize = CGFloat(v)
+                    session.setWatermark(c, enabled: session.watermarkEnabled)
+                })
+    }
+
+    private var wmOpacity: Binding<Double> {
+        Binding(get: { session.watermark.opacity },
+                set: { v in
+                    var c = session.watermark; c.opacity = v
+                    session.setWatermark(c, enabled: session.watermarkEnabled)
+                })
+    }
+
+    private var wmRotation: Binding<Double> {
+        Binding(get: { Double(session.watermark.rotation) },
+                set: { v in
+                    var c = session.watermark; c.rotation = CGFloat(v)
+                    session.setWatermark(c, enabled: session.watermarkEnabled)
+                })
+    }
+}
+
+// MARK: - 小组件
+
+struct SealChip: View {
+    let seal: SealAsset
+    let image: CGImage?
+    let selected: Bool
+
+    var body: some View {
+        VStack(spacing: 3) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(.secondarySystemBackground))
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(5)
+                }
+            }
+            .frame(width: 46, height: 46)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(selected ? Color.accentColor : .clear, lineWidth: 2)
+            )
+            Text(seal.name)
+                .font(.caption2)
+                .lineLimit(1)
+                .frame(width: 56)
+        }
+    }
+}
+
+struct ParamRow<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.footnote)
+            Spacer()
+            content
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 3)
+    }
+}
+
+struct ParamSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let format: (Double) -> String
+    var onCommit: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.footnote)
+                .frame(width: 68, alignment: .leading)
+            Slider(value: $value, in: range) { editing in
+                if !editing { onCommit?() }
+            }
+            Text(format(value))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 56, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 1)
+    }
+}
