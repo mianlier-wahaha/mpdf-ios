@@ -16,21 +16,14 @@ struct PageCanvasView: View {
     @Binding var currentPage: Int
 
     @State private var scrolledID: Int?
-    /// 双指缩放（仅预览模式，盖章模式要保证落点坐标精确）
-    @State private var zoom: CGFloat = 1
-    @State private var liveZoom: CGFloat = 1
-
-    private var effectiveZoom: CGFloat {
-        mode == .preview ? min(max(zoom * liveZoom, 1), 4) : 1
-    }
 
     var body: some View {
         GeometryReader { geo in
             // PDF 铺满可视宽度：不再为滚动条预留固定边距，
             // 系统滚动条会直接叠在 PDF 上方（不占宽度、不压缩页面）。
             let cellW = geo.size.width
-            let z = effectiveZoom
-            ScrollView(mode == .preview ? [.vertical, .horizontal] : .vertical) {
+            // 只允许上下滑动：预览/盖章都不再支持横向滚动，避免误触横向位移
+            ScrollView(.vertical) {
                 LazyVStack(spacing: 12) {
                     ForEach(0..<session.pageCount, id: \.self) { i in
                         PageCell(index: i,
@@ -44,23 +37,9 @@ struct PageCanvasView: View {
                 }
                 .scrollTargetLayout()
                 .padding(.vertical, 12)
-                .scaleEffect(z, anchor: .topLeading)
-                .frame(width: cellW * z, alignment: .topLeading)
             }
             // 滚动条用系统默认行为：滚动时出现，直接叠在 PDF 上方，不占宽度、不压缩页面
             .scrollPosition(id: $scrolledID)
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { liveZoom = $0 }
-                    .onEnded { v in
-                        zoom = min(max(zoom * v, 1), 4)
-                        liveZoom = 1
-                    }
-            )
-            .onTapGesture(count: 2) {
-                guard mode == .preview else { return }
-                withAnimation(.snappy) { zoom = 1 }
-            }
             .onChange(of: scrolledID) { _, new in
                 if let new, new != currentPage { currentPage = new }
             }
