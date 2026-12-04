@@ -81,6 +81,7 @@ struct HomeView: View {
                 }
             }
             .padding(Theme.pad)
+            .padding(.bottom, 12)
         }
         .themedBackground()
         .navigationBarTitleDisplayMode(.inline)

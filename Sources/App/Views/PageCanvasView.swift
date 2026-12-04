@@ -26,7 +26,9 @@ struct PageCanvasView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let cellW = geo.size.width - 24
+            // PDF 铺满可视宽度：不再为滚动条预留固定边距，
+            // 系统滚动条会直接叠在 PDF 上方（不占宽度、不压缩页面）。
+            let cellW = geo.size.width
             let z = effectiveZoom
             ScrollView(mode == .preview ? [.vertical, .horizontal] : .vertical) {
                 LazyVStack(spacing: 12) {
@@ -45,6 +47,7 @@ struct PageCanvasView: View {
                 .scaleEffect(z, anchor: .topLeading)
                 .frame(width: cellW * z, alignment: .topLeading)
             }
+            // 滚动条用系统默认行为：滚动时出现，直接叠在 PDF 上方，不占宽度、不压缩页面
             .scrollPosition(id: $scrolledID)
             .gesture(
                 MagnificationGesture()

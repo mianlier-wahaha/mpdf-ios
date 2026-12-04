@@ -35,15 +35,7 @@ struct WorkspaceView: View {
                                    currentPage: $currentPage)
 
                     if mode == .preview {
-                        VStack(spacing: 0) {
-                            ThumbnailStrip(session: session, currentPage: $currentPage)
-                            Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
-                                .font(.caption2)
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.textSub)
-                                .padding(.bottom, 6)
-                        }
-                        .background(Theme.card)
+                        previewFooter
                     } else {
                         // 面板高度随内容自适应，上限为可视区的一半
                         StampPanelView(session: session, library: library,
@@ -53,8 +45,10 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
+        // 底部操作区直接用满屏幕下沿（Home 指示条那一段也归它），间距由 ScreenInset.barBottom 统一控制
+        .ignoresSafeArea(.container, edges: .bottom)
         .themedBackground()
         .background(SwipeBackDisabler())
         .navigationTitle(session.item.displayName)
@@ -106,6 +100,19 @@ struct WorkspaceView: View {
         } message: {
             Text(session.errorMessage ?? "")
         }
+    }
+
+    /// 预览模式底栏：缩略图条 + 页码，贴到屏幕下沿（统一间距）
+    private var previewFooter: some View {
+        VStack(spacing: 0) {
+            ThumbnailStrip(session: session, currentPage: $currentPage)
+            Text("\(min(currentPage + 1, max(session.pageCount, 1))) / \(session.pageCount)")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.textSub)
+                .padding(.bottom, ScreenInset.barBottom)
+        }
+        .bottomBarBackground()
     }
 
     /// 分段切换条：放在内容区顶部，不再挤占导航栏（原先与右侧三个按钮互相干涉）

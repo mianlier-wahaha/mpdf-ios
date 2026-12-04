@@ -107,6 +107,7 @@ struct SettingsView: View {
                 }
             }
             .padding(Theme.pad)
+            .padding(.bottom, 12)
         }
         .themedBackground()
         .navigationTitle("设置")

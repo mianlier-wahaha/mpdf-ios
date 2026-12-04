@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 设计 token：深色为主（效果图风格），浅色自动适配
 enum Theme {
@@ -118,5 +119,34 @@ extension View {
     /// 页面级背景（效果图深色底）
     func themedBackground() -> some View {
         background(Theme.bg.ignoresSafeArea())
+    }
+
+    /// 底部操作区统一底色：背景一直铺到屏幕物理底边（吃掉 Home 指示条那一段），
+    /// 内容与底边的间距由 `ScreenInset.barBottom` 统一给，避免各界面各写各的。
+    func bottomBarBackground(_ color: Color = Theme.card) -> some View {
+        background(color.ignoresSafeArea(.container, edges: .bottom))
+    }
+}
+
+// MARK: - 屏幕安全区（底部操作区统一间距）
+
+enum ScreenInset {
+    /// 当前窗口底部安全区高度（Home 指示条区域；模拟器/无刘海机型为 0）
+    @MainActor
+    static var bottom: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        let win = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        return win?.safeAreaInsets.bottom ?? 0
+    }
+
+    /// 底部操作区内容到屏幕底边的统一间距。
+    /// 逻辑：底部栏背景铺满到屏幕底边，按钮/图标允许落进安全区内，
+    /// 但始终与 Home 指示条保持 ≥ 12pt 间隙——既把屏幕下方用起来，又不压指示条、不影响点击。
+    @MainActor
+    static var barBottom: CGFloat {
+        let inset = bottom
+        guard inset > 0 else { return 12 }
+        return max(12, inset - 14)
     }
 }

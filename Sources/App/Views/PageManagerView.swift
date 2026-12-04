@@ -194,8 +194,8 @@ struct PageManagerView: View {
             }
         }
         .padding(.top, 10)
-        .padding(.bottom, 4)
-        .background(Theme.card)
+        .padding(.bottom, ScreenInset.barBottom)
+        .bottomBarBackground()
         .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .top)
     }
 

@@ -32,6 +32,7 @@ struct SealLibraryView: View {
                     .padding(.vertical, 22)
                 }
                 .padding(Theme.pad)
+                .padding(.bottom, 12)
             } else {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(library.seals) { seal in
@@ -50,6 +51,7 @@ struct SealLibraryView: View {
                     }
                 }
                 .padding(Theme.pad)
+                .padding(.bottom, 12)
             }
         }
         .themedBackground()

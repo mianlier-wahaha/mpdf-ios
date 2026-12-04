@@ -73,11 +73,11 @@ struct StampPanelView: View {
                 .tint(Theme.accent)
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
-                .padding(.bottom, 10)
+                .padding(.bottom, ScreenInset.barBottom)
                 .background(HeightProbe<PanelButtonKey>())
             }
         }
-        .background(Theme.card)
+        .bottomBarBackground()
         .onPreferenceChange(PanelHeaderKey.self) { headerH = $0 }
         .onPreferenceChange(PanelButtonKey.self) { buttonH = $0 }
         .onAppear {
@@ -160,7 +160,7 @@ struct StampPanelView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(library.seals.isEmpty)
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, ScreenInset.barBottom)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {

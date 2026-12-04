@@ -103,6 +103,7 @@ struct ExportView: View {
                     }
                 }
                 .padding(Theme.pad)
+                .padding(.bottom, 16)
             }
             .themedBackground()
             .navigationTitle("导出与分享")
