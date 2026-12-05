@@ -606,25 +606,95 @@ final class DocumentSession: ObservableObject {
         }
     }
 
-    /// 从文件插入 PDF（全部页）
-    func insertPDF(from url: URL, at index: Int) {
+    /// 从文件插入 PDF。sourcePages 为 0-based 源页下标（nil = 全部页）。返回实际插入页数。
+    @discardableResult
+    func insertPDF(from url: URL, sourcePages: [Int]? = nil, at index: Int) -> Int {
         guard url.startAccessingSecurityScopedResource() else {
             errorMessage = "无法读取所选文件"
-            return
+            return 0
         }
         defer { url.stopAccessingSecurityScopedResource() }
         guard let src = PDFDocument(url: url), src.pageCount > 0 else {
             errorMessage = "无法打开要插入的 PDF"
-            return
+            return 0
         }
+        let order = (sourcePages ?? Array(0..<src.pageCount))
+            .filter { $0 >= 0 && $0 < src.pageCount }
+        guard !order.isEmpty else {
+            errorMessage = "页面范围无效（1 – \(src.pageCount)）"
+            return 0
+        }
+        var inserted = 0
         mutatePages { kit in
             let at = max(0, min(index, kit.pageCount))
-            for i in 0..<src.pageCount {
+            for i in order {
                 guard let p = src.page(at: i)?.copy() as? PDFPage else { continue }
-                kit.insert(p, at: at + i)
-                pageIDs.insert(UUID(), at: at + i)
+                kit.insert(p, at: at + inserted)
+                pageIDs.insert(UUID(), at: at + inserted)
+                inserted += 1
             }
         }
+        return errorMessage == nil ? inserted : 0
+    }
+
+    // MARK: - 交叉插入（正反扫描件拼合场景）
+
+    enum InterleaveMode {
+        case oddPositions    // 新页占据结果的奇数位：新1 原1 新2 原2 …
+        case evenPositions   // 新页占据结果的偶数位：原1 新1 原2 新2 …
+    }
+
+    /// 交叉插入：把来源 PDF 的页按模式交错插入当前文档。
+    /// sourceReversed / targetReversed 控制各自取页顺序（正反扫描拼合）。
+    /// 原页保留自己的页面 ID（印章、正文章、批注随之跟随），新页拿新 ID。返回插入页数。
+    @discardableResult
+    func interleaveInsert(from url: URL, sourceReversed: Bool, targetReversed: Bool,
+                          mode: InterleaveMode) -> Int {
+        guard url.startAccessingSecurityScopedResource() else {
+            errorMessage = "无法读取所选文件"
+            return 0
+        }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard let src = PDFDocument(url: url), src.pageCount > 0 else {
+            errorMessage = "无法打开要插入的 PDF"
+            return 0
+        }
+        var inserted = 0
+        mutatePages { kit in
+            let total = kit.pageCount
+            guard total > 0, pageIDs.count == total else { return }
+            var targetOrder = Array(0..<total)
+            if targetReversed { targetOrder.reverse() }
+            var sourceOrder = Array(0..<src.pageCount)
+            if sourceReversed { sourceOrder.reverse() }
+
+            var finalPages: [(PDFPage, UUID)] = []
+            var si = 0
+            func takeNew() -> (PDFPage, UUID)? {
+                guard si < sourceOrder.count,
+                      let sp = src.page(at: sourceOrder[si])?.copy() as? PDFPage else { return nil }
+                si += 1
+                return (sp, UUID())
+            }
+            for ti in targetOrder {
+                if mode == .oddPositions, let n = takeNew() { finalPages.append(n) }
+                if let tp = kit.page(at: ti)?.copy() as? PDFPage {
+                    finalPages.append((tp, pageIDs[ti]))
+                }
+                if mode == .evenPositions, let n = takeNew() { finalPages.append(n) }
+            }
+            while si < sourceOrder.count {   // 原文件页用完后，剩余来源页顺次追加末尾
+                guard let n = takeNew() else { break }
+                finalPages.append(n)
+            }
+            guard finalPages.count > total else { return }
+
+            while kit.pageCount > 0 { kit.removePage(at: 0) }
+            for (p, _) in finalPages { kit.insert(p, at: kit.pageCount) }
+            pageIDs = finalPages.map { $0.1 }
+            inserted = finalPages.count - total
+        }
+        return errorMessage == nil ? inserted : 0
     }
 
     /// 提取所选页为新 PDF，存到 Documents 并返回 URL

@@ -14,6 +14,8 @@ struct PageManagerView: View {
     @State private var isSelecting = false
     @State private var message: String?
     @State private var showInsertFile = false
+    @State private var showInsertBlank = false
+    @State private var showInterleave = false
     @State private var confirmDelete = false
     @State private var confirmGrayscale = false
     @State private var showMeasure = false
@@ -53,10 +55,22 @@ struct PageManagerView: View {
         .onChange(of: session.pageCount) { _, n in
             selection = selection.filter { $0 < n }
         }
-        .fileImporter(isPresented: $showInsertFile, allowedContentTypes: [.pdf]) { result in
-            if case .success(let url) = result {
-                session.insertPDF(from: url, at: insertIndex)
+        .sheet(isPresented: $showInsertFile) {
+            InsertFromFileSheet(session: session, currentPage: currentPageForInsert) { n, at in
                 selection.removeAll()
+                message = "已插入 \(n) 页（\(insertLabel(at))）"
+            }
+        }
+        .sheet(isPresented: $showInsertBlank) {
+            InsertBlankSheet(session: session, currentPage: currentPageForInsert) { at in
+                selection.removeAll()
+                message = "已插入空白页（\(insertLabel(at))）"
+            }
+        }
+        .sheet(isPresented: $showInterleave) {
+            InterleaveSheet(session: session) { n in
+                selection.removeAll()
+                message = "已交叉插入 \(n) 页"
             }
         }
         .alert("删除页面", isPresented: $confirmDelete) {
@@ -85,10 +99,12 @@ struct PageManagerView: View {
             MeasureSheet(session: session, selection: selection)
         }
         .onAppear {
-            // 调试：--open-measure 直接弹出度量弹窗（截图核对用）
-            if ProcessInfo.processInfo.arguments.contains("--open-measure") {
-                showMeasure = true
-            }
+            // 调试：直接弹出对应弹窗（截图核对用）
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--open-measure") { showMeasure = true }
+            if args.contains("--open-insert-file") { showInsertFile = true }
+            if args.contains("--open-insert-blank") { showInsertBlank = true }
+            if args.contains("--open-interleave") { showInterleave = true }
         }
     }
 
@@ -177,11 +193,15 @@ struct PageManagerView: View {
             }
 
             Menu {
-                Button { session.insertBlankPage(at: insertIndex) } label: {
-                    Label("插入空白页", systemImage: "doc.badge.plus")
+                Button { showInsertBlank = true } label: {
+                    Label("插入空白页…", systemImage: "doc.badge.plus")
                 }
                 Button { showInsertFile = true } label: {
-                    Label("从文件插入 PDF", systemImage: "doc.badge.arrow.up")
+                    Label("从文件插入 PDF…", systemImage: "doc.badge.arrow.up")
+                }
+                Divider()
+                Button { showInterleave = true } label: {
+                    Label("交叉插入…", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                 }
                 Divider()
                 Button { session.reversePages(); selection.removeAll() } label: {
@@ -214,9 +234,14 @@ struct PageManagerView: View {
         .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .top)
     }
 
-    /// 插入位置：选中页之后；未选则追加到末尾
-    private var insertIndex: Int {
-        (selection.max().map { $0 + 1 }) ?? session.pageCount
+    /// 插入弹窗里的「当前页」：网格选中的最后一页
+    private var currentPageForInsert: Int? { selection.max() }
+
+    /// 插入结果提示里的位置描述
+    private func insertLabel(_ at: Int) -> String {
+        if at <= 0 { return "最前面" }
+        if at >= session.pageCount { return "末尾" }
+        return "第 \(at) 页之后"
     }
 
     private func toggle(_ i: Int) {
