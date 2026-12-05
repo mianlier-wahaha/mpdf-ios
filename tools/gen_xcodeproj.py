@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "mPDF"
 BUNDLE_ID = "com.yin.mpdf.ios"
 DEPLOYMENT_TARGET = "17.0"
-MARKETING_VERSION = "1.0.0"
+MARKETING_VERSION = "1.1.0"
 # 签名 Team 取环境变量 MPDF_TEAM；公开仓库不提交个人 Team ID
 DEVELOPMENT_TEAM = os.environ.get("MPDF_TEAM", "")
 SWIFT_VERSION = "5.0"

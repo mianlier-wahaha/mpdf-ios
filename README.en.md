@@ -3,7 +3,7 @@
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-Hant.md)
 
 The iPhone edition of mPDF: apply **cross-page (perforation) seals / body stamps / watermarks** to
-PDFs on your phone, plus page management.
+PDFs on your phone, plus page management, annotation editing, file merging and camera scanning.
 Built with SwiftUI + PDFKit/CoreGraphics, zero third-party dependencies, fully local — no file is
 ever uploaded.
 
@@ -17,7 +17,11 @@ For the macOS edition see [pdf-seal](https://github.com/mianlier-wahaha/pdf-seal
 - Import a PDF from the Files app; it is copied into the app sandbox for later use
 - Recent documents list: first-page thumbnail, page count, last-opened time, unsaved marker;
   long-press to delete
-- "Merge files" and "Camera scan" are planned for v2 and currently shown as placeholder cards
+- "Merge files": pick multiple PDFs from the Files app or the document library, long-press to
+  reorder, then merge into a new document; optionally unify the page size (A3 / A4 / A5 / B5 /
+  Letter or custom cm, portrait / landscape) or keep each page's original size
+- "Camera scan": the system document scanner captures multiple pages with automatic edge
+  detection and perspective correction, producing a PDF in the document library
 
 ### Preview
 - Pages fill the screen width and keep their original aspect ratio; **vertical scrolling only**
@@ -38,18 +42,40 @@ For the macOS edition see [pdf-seal](https://github.com/mianlier-wahaha/pdf-seal
 ### Page management
 - Three-column thumbnail grid, long-press to drag and reorder
 - Selection toolbar: Select / Odd pages / Even pages / Select all
-- Rotate, delete, extract to a new document, insert blank page, insert PDF from file, reverse order,
+- Rotate, delete, extract to a new document, measure (resize the sheet), reverse order,
   convert to grayscale, split by selected pages, print
-- Every page operation is undoable
+- **Insert**: blank page / PDF from file / interleave insert — all with a selectable position
+  (first page / last page / current page / custom page + before / after); inserting from a file
+  also accepts a **page range**; interleave insert is for front/back scans (new pages take the odd
+  or even positions, and both source and target can be reversed)
+- Every page operation is undoable; "Undo all" jumps back to the last saved / opened state
+
+### Editing (annotations)
+- Tools: select, highlight, underline, strikethrough, pen, shapes, text box, redact (flattened on
+  save), eraser
+- On PDFs with a text layer, swiping across text snaps the highlight to text lines; on scans it
+  falls back to a box / straight line
+- With an annotation tool active: **one finger annotates, two fingers scroll**; holding near the
+  top or bottom edge auto-scrolls the page, so a single finger can draw all the way down
+- Tap an existing annotation with any tool to select it: drag handles to resize, drag to move,
+  ✕ to delete, and change its parameters in the panel
+- Annotations are an overlay layer: they follow the content when pages are rotated or resized,
+  and exports are WYSIWYG
 
 ### Seal library
 - Import seal images from Files or Photos; white backgrounds are removed automatically
   (an existing alpha channel in the source image is preserved)
 - Set the physical size in centimeters; later stamps are scaled to real-world dimensions
+- Long-press to drag and reorder; tap to edit, long-press menu to delete
 - Seals are stored inside the app and are not shared with the macOS edition
 
 ### Export & share
-- Save in place (atomic replace), save as, share PDF, export current page as PNG, print
+- Save: save in place (atomic replace), save as
+- Export: export as images (a PNG per page), export as an image-only PDF (rasterized, text not
+  selectable)
+- Share & print: share PDF, export selected / current page as an image, print
+- Exports share the same drawing code as the preview, so seals, watermarks and annotations are
+  WYSIWYG
 
 ### Settings
 - Appearance (dark / light / system), default seal height, undo steps, cache cleanup, version
@@ -78,11 +104,27 @@ Re-run the script whenever you add or remove source files.
 3. On first launch, trust the developer certificate under
    Settings → General → VPN & Device Management on the iPhone
 
+Or build, sign and install with one script (with the iPhone connected):
+
+```bash
+scripts/install_device.sh            # build, sign and install; does not launch the app
+scripts/install_device.sh --launch   # also launch it once on the device
+```
+
+> With a free Apple ID (personal team) the provisioning profile is valid for **7 days only**;
+> once it expires the app will not open and must be re-signed and reinstalled. Joining the Apple
+> Developer Program extends it to one year. Reinstalling over the old build keeps the documents
+> inside the app.
+
 ### Everyday workflow
 1. Tap "Import PDF" on the home screen and pick a document from the Files app
-2. Tap the document to open the workspace; three segments at the top: Preview / Stamp / Pages
+2. Tap the document to open the workspace; four segments at the top:
+   Preview / Stamp / Pages / Edit
 3. Stamping: pick a seal → adjust parameters → tap "Apply to N pages"
-4. Export button (top right) → save in place / save as / share / print
+4. Pages: select pages, then rotate / delete / extract / measure; "More" holds insert, interleave
+   insert, reverse order, grayscale, split
+5. Edit: pick a tool, annotate with one finger, scroll with two fingers
+6. Export button (top right) → save / export / share / print
 
 ## Design notes
 - **Zero third-party dependencies**: Apple frameworks only
@@ -94,7 +136,8 @@ Re-run the script whenever you add or remove source files.
 ## Known limitations
 - No pinch-to-zoom (preview scrolls vertically only)
 - Text is not selectable after "convert to grayscale" (iOS has no system-level grayscale filter)
-- Merge files, camera scan and annotation editing are not implemented yet (planned for v2)
+- The seal library is not shared with the macOS edition; seals must be imported separately
+- Free signing expires after 7 days (see "Install on your iPhone")
 
 ## License
 [MIT](LICENSE)
