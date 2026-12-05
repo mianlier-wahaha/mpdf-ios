@@ -16,6 +16,8 @@ struct PageCanvasView: View {
     let placingSealID: UUID?
     @Binding var currentPage: Int
     @ObservedObject var editSettings: EditSettings
+    /// 底部功能区高度：画布末尾按它留白，最后一页的底部能继续往上滚到功能区上方
+    var bottomInset: CGFloat = 0
     /// 文本工具请求输入文字（页码、页面显示空间坐标、已有批注 ID）
     var onRequestText: (Int, CGPoint, UUID?) -> Void
 
@@ -26,6 +28,8 @@ struct PageCanvasView: View {
             // PDF 铺满可视宽度：不再为滚动条预留固定边距，
             // 系统滚动条会直接叠在 PDF 上方（不占宽度、不压缩页面）。
             let cellW = geo.size.width
+            // 末尾留白：不超过画布高度的一半，避免把最后一页整个滚出可视区
+            let bottomPad = min(bottomInset, geo.size.height * 0.5)
             // 只允许上下滑动：预览/盖章都不再支持横向滚动，避免误触横向位移
             ScrollView(.vertical) {
                 LazyVStack(spacing: 12) {
@@ -42,7 +46,8 @@ struct PageCanvasView: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 12 + bottomPad)
             }
             // 滚动条用系统默认行为：滚动时出现，直接叠在 PDF 上方，不占宽度、不压缩页面
             // anchor: .top —— 面板占掉半屏时，默认对齐会把页面顶部顶出可视区

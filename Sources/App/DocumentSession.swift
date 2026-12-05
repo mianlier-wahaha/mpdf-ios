@@ -57,6 +57,11 @@ final class DocumentSession: ObservableObject {
     private var undoStack: [SessionSnapshot] = []
     private var redoStack: [SessionSnapshot] = []
     private var savedSnapshot: SessionSnapshot
+    /// 保存点原件：打开/保存时把工作副本另存一份，「撤销所有」从它读回（不常驻内存）
+    private var pristineURL: URL {
+        workURL.deletingLastPathComponent()
+            .appendingPathComponent(item.fileName + ".pristine")
+    }
     private let renderQueue = DispatchQueue(label: "mpdf.ios.render", qos: .userInitiated)
 
     /// 底图缓存键：页码 + 像素宽 + 文档代数
@@ -114,6 +119,7 @@ final class DocumentSession: ObservableObject {
         }
         reloadFromWork(keepPageIDs: false)
         savedSnapshot = snapshot
+        snapshotPristine()
         item.isDirty = false
     }
 
@@ -197,6 +203,30 @@ final class DocumentSession: ObservableObject {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(fullSnapshot())
         restore(next)
+    }
+
+    /// 撤销所有：一次性回到上次保存 / 打开时的状态（印章、批注、页面操作全部回退）。
+    /// 当前状态压进重做栈 —— 点一次「重做」就能整体恢复，与现有撤销/重做逻辑完全兼容；
+    /// 撤销栈清空，所以「撤销」按钮随即变灰。
+    func undoAll() {
+        guard !undoStack.isEmpty else { return }
+        let target = SessionSnapshot(qifeng: savedSnapshot.qifeng,
+                                     body: savedSnapshot.body,
+                                     annotations: savedSnapshot.annotations,
+                                     docData: try? Data(contentsOf: pristineURL),
+                                     pageIDs: savedSnapshot.pageIDs)
+        redoStack.append(fullSnapshot())
+        undoStack.removeAll()
+        restore(target)
+        item.isDirty = isDirty
+        version &+= 1
+    }
+
+    /// 把当前工作副本存成「保存点原件」
+    private func snapshotPristine() {
+        let dst = pristineURL
+        try? FileManager.default.removeItem(at: dst)
+        try? FileManager.default.copyItem(at: workURL, to: dst)
     }
 
     /// 含文档数据的当前快照（页面操作后用于撤销栈）
@@ -947,6 +977,7 @@ final class DocumentSession: ObservableObject {
         // 已落盘：工作副本与源文件一致，标记为干净
         savedSnapshot = SessionSnapshot(qifeng: qifeng, body: body, annotations: annotations,
                                         docData: nil, pageIDs: pageIDs)
+        snapshotPristine()
         item.isDirty = false
         version &+= 1
     }

@@ -12,6 +12,8 @@ struct WorkspaceView: View {
     @State private var showExport = false
     /// 页面管理的选择集：导出界面据此「导出选中页为图片」
     @State private var pageSelection: Set<Int> = []
+    /// 底部功能区实际高度：页面画布据此在末尾留白，最后一页的底部能滚到功能区上方
+    @State private var panelHeight: CGFloat = 0
     /// 文本工具待输入的内容
     @State private var showTextInput = false
     @State private var textDraft = ""
@@ -41,12 +43,14 @@ struct WorkspaceView: View {
                                    placingSealID: mode == .stamp ? placingSealID : nil,
                                    currentPage: $currentPage,
                                    editSettings: editSettings,
+                                   bottomInset: panelHeight,
                                    onRequestText: { page, point, existing in
                                        requestText(page: page, point: point, existing: existing)
                                    })
 
                     if mode == .preview {
                         previewFooter
+                            .background(HeightReader { panelHeight = $0 })
                     } else if mode == .edit {
                         EditPanelView(session: session,
                                       settings: editSettings,
@@ -57,12 +61,14 @@ struct WorkspaceView: View {
                                                       existing: a.id)
                                       },
                                       onDone: { mode = .preview })
+                            .background(HeightReader { panelHeight = $0 })
                     } else {
                         // 面板高度随内容自适应，上限为可视区的一半
                         StampPanelView(session: session, library: library,
                                        placingSealID: $placingSealID,
                                        maxPanelHeight: geo.size.height * 0.5,
                                        onDone: { mode = .preview })
+                            .background(HeightReader { panelHeight = $0 })
                     }
                 }
             }
@@ -81,6 +87,13 @@ struct WorkspaceView: View {
                     Image(systemName: "arrow.uturn.backward")
                 }
                 .disabled(!session.canUndo)
+
+                // 撤销所有：双左箭头（«），夹在撤销与重做之间
+                Button { session.undoAll() } label: {
+                    Image(systemName: "chevron.left.2")
+                }
+                .disabled(!session.canUndo)
+                .accessibilityLabel("撤销所有")
 
                 Button { session.redo() } label: {
                     Image(systemName: "arrow.uturn.forward")

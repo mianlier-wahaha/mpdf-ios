@@ -44,6 +44,15 @@ final class AnnotationCanvasView: UIView {
     /// 自动滚动最大速度（pt / 帧，60fps）
     private let autoScrollMaxStep: CGFloat = 12
 
+    /// 非选择工具下按下时命中的已有批注：松手没怎么动 = 点按 → 选中；拖动超过阈值 = 照常绘制
+    private var tapCandidate: AnnotationItem?
+    /// 本次手势起点（页面显示空间），用于区分点按与拖动
+    private var gestureStart: CGPoint = .zero
+    /// 非选择工具下正在拖动「已选中的批注」（此时不新建批注）
+    private var movingSelected = false
+    /// 点按判定阈值（视图 pt）
+    private let tapSlop: CGFloat = 8
+
     private var k: CGFloat { bounds.width / max(pageSize.width, 1) }
 
     override init(frame: CGRect) {
@@ -126,6 +135,37 @@ final class AnnotationCanvasView: UIView {
         return CGRect(x: topRight.x - 4, y: topRight.y - 30, width: 30, height: 30)
     }
 
+    /// 命中已有批注（最上层优先）
+    private func hitItem(at q: CGPoint) -> AnnotationItem? {
+        guard k > 0 else { return nil }
+        return items.reversed().first { $0.hit(q, tolerance: 10 / k) }
+    }
+
+    /// 文字标记草稿的「所见即所得」形态：与松手后的落点规则完全一致（不含文字层吸附）。
+    ///
+    /// 下划线 / 删除线一律按**拖动中线**画细线 —— 先横向拉出线段，再上下移动手指时线条跟着上下走；
+    /// 松手后沿用同一规则，位置不再二次跳变（原先下划线预览按拖动框底边画，松手又落到中线，
+    /// 且向上拖时底边不动，所以既会跳位又只能往下调）。
+    private static func textMarkPreview(_ d: AnnotationItem) -> AnnotationItem {
+        guard d.kind.isTextMark, let a = d.points.first, let b = d.points.last else { return d }
+        var m = d
+        let drag = AnnotationItem.rect(from: a, b)
+        if d.kind == .highlight {
+            m.rects = [drag]            // 高亮：扫描件降级为框选
+            return m
+        }
+        if abs(b.y - a.y) <= abs(b.x - a.x) * 0.5 {
+            let lw = max(CGFloat(d.lineWidth), 1)
+            let midY = (a.y + b.y) / 2
+            m.rects = [CGRect(x: drag.minX, y: midY - lw / 2, width: drag.width, height: lw)]
+        } else {
+            m.kind = .line              // 斜向拖动：降级为拉直线
+            m.points = [a, b]
+            m.rects = []
+        }
+        return m
+    }
+
     // MARK: - 触摸
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -139,24 +179,29 @@ final class AnnotationCanvasView: UIView {
         lastWindowPoint = touch.location(in: nil)
         let p = touch.location(in: self)
         let q = toPage(p)
+        gestureStart = q
+        tapCandidate = nil
+        movingSelected = false
+
+        // 任何工具下（橡皮擦除外）：已选批注的 ✕ 与控制点都可用 → 改参数 / 删除 / 缩放
+        if tool != .eraser, let sel = selectedItem {
+            if deleteButtonRect(for: sel).contains(p) {
+                onEvent?(.mutate(removed: [sel.id], upserted: [], record: true))
+                onEvent?(.select(nil))
+                return
+            }
+            if let h = handleIndex(at: p, for: sel) {
+                activeHandle = h
+                dragItem = sel
+                didChange = false
+                setNeedsDisplay()
+                return
+            }
+        }
 
         switch tool {
         case .select:
-            if let sel = selectedItem {
-                if deleteButtonRect(for: sel).contains(p) {
-                    onEvent?(.mutate(removed: [sel.id], upserted: [], record: true))
-                    onEvent?(.select(nil))
-                    return
-                }
-                if let h = handleIndex(at: p, for: sel) {
-                    activeHandle = h
-                    dragItem = sel
-                    didChange = false
-                    return
-                }
-            }
-            let hit = items.reversed().first { $0.hit(q, tolerance: 10 / k) }
-            if let hit {
+            if let hit = hitItem(at: q) {
                 onEvent?(.select(hit.id))
                 dragItem = hit
                 lastPoint = q
@@ -167,9 +212,11 @@ final class AnnotationCanvasView: UIView {
             }
 
         case .textBox:
-            // 点到已有文本批注 → 原地改字；否则在落点新建
+            // 点到已有文本批注 → 原地改字；点到其他批注 → 选中（可改参数/删除）；否则在落点新建
             if let hit = items.reversed().first(where: { $0.kind == .text && $0.hit(q, tolerance: 6 / k) }) {
                 onEvent?(.requestText(at: hit.points.first ?? q, existing: hit.id))
+            } else if let hit = hitItem(at: q) {
+                onEvent?(.select(hit.id))
             } else {
                 onEvent?(.requestText(at: q, existing: nil))
             }
@@ -180,6 +227,30 @@ final class AnnotationCanvasView: UIView {
             onEvent?(.beginLive)
             eraseStep(at: q, settings: settings)
 
+        case .highlight, .underline, .strikeOut, .pen, .shape, .redact:
+            // 命中已有批注：先当「点按候选」，拖动超过阈值才真正开始画
+            if let hit = hitItem(at: q) {
+                if hit.id == selectedID {
+                    // 已选中的批注：拖动 = 移动（与选择工具一致）
+                    dragItem = hit
+                    lastPoint = q
+                    didChange = false
+                    movingSelected = true
+                    setNeedsDisplay()
+                    return
+                }
+                tapCandidate = hit
+            }
+            makeDraft(at: q, settings: settings)
+        }
+        setNeedsDisplay()
+        // 橡皮擦一按下就开始擦；画笔类等真正拖动起来再开自动滚动（点按时不该滚页面）
+        if erasing { startAutoScroll() }
+    }
+
+    /// 按当前工具在 q 处起一条草稿
+    private func makeDraft(at q: CGPoint, settings: EditSettings) {
+        switch tool {
         case .highlight, .underline, .strikeOut:
             var d = AnnotationItem(kind: tool == .highlight ? .highlight
                                    : (tool == .underline ? .underline : .strikeOut),
@@ -214,10 +285,10 @@ final class AnnotationCanvasView: UIView {
                                    fill: settings.redactColor)
             d.points = [q, q]
             draft = d
+
+        default:
+            break
         }
-        setNeedsDisplay()
-        // 绘制/擦除期间开启边缘自动滚动：单指也能一路画到页面外
-        if draft != nil || erasing { startAutoScroll() }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -234,7 +305,7 @@ final class AnnotationCanvasView: UIView {
             return
         }
 
-        if tool == .select, let base = dragItem, base.id == selectedID {
+        if (tool == .select || movingSelected), let base = dragItem, base.id == selectedID {
             let delta = CGPoint(x: q.x - lastPoint.x, y: q.y - lastPoint.y)
             guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
             var m = base
@@ -245,6 +316,13 @@ final class AnnotationCanvasView: UIView {
             didChange = true
             return
         }
+
+        // 还没拖出点按阈值：仍算点按（不延伸草稿）
+        if tapCandidate != nil,
+           hypot(q.x - gestureStart.x, q.y - gestureStart.y) * k <= tapSlop {
+            return
+        }
+        tapCandidate = nil
 
         extend(to: q)
     }
@@ -261,6 +339,7 @@ final class AnnotationCanvasView: UIView {
         }
 
         guard var d = draft else { return }
+        startAutoScroll()
         switch d.kind {
         case .pen:
             if let last = d.points.last, hypot(last.x - q.x, last.y - q.y) < 0.8 { return }
@@ -333,12 +412,24 @@ final class AnnotationCanvasView: UIView {
     private func finishGesture(cancelled: Bool = false) {
         activeTouch = nil
         stopAutoScroll()
-        if activeHandle != nil || (tool == .select && dragItem != nil) {
+
+        // 非选择工具下的点按：选中已有批注（面板可改参数、✕ 可删除），不产生新批注
+        if let hit = tapCandidate {
+            tapCandidate = nil
+            draft = nil
+            movingSelected = false
+            if !cancelled { onEvent?(.select(hit.id)) }
+            setNeedsDisplay()
+            return
+        }
+
+        if activeHandle != nil || dragItem != nil {
             if didChange, let id = selectedID, let item = items.first(where: { $0.id == id }) {
                 onEvent?(.mutate(removed: [], upserted: [item], record: true))
             }
             activeHandle = nil
             dragItem = nil
+            movingSelected = false
             didChange = false
             setNeedsDisplay()
             return
@@ -366,20 +457,10 @@ final class AnnotationCanvasView: UIView {
             if let lines = textRectsProvider?(drag), !lines.isEmpty {
                 d.rects = lines
                 d.points = []
-            } else if d.kind == .highlight {
-                d.rects = [drag]          // 扫描件：降级为框选
-                d.points = []
-            } else if abs(b.y - a.y) <= abs(b.x - a.x) * 0.5 {
-                // 近似水平：按文字标记模型画细矩形
-                let midY = (a.y + b.y) / 2
-                d.rects = [CGRect(x: drag.minX, y: midY - CGFloat(d.lineWidth) / 2,
-                                  width: drag.width, height: CGFloat(d.lineWidth))]
-                d.points = []
             } else {
-                // 斜向拖动：降级为拉直线
-                d.kind = .line
-                d.points = [a, b]
-                d.rects = []
+                // 无文字层：与拖动时的预览完全一致（细线居中于拖动中线 / 斜向降级为直线），松手不再跳位
+                d = AnnotationCanvasView.textMarkPreview(d)
+                if d.kind.isTextMark { d.points = [] }
             }
         default:
             guard d.points.count >= 2 else { setNeedsDisplay(); return }
@@ -467,10 +548,12 @@ final class AnnotationCanvasView: UIView {
         ctx.saveGState()
         ctx.scaleBy(x: k, y: k)
         AnnotationRenderer.draw(items, in: ctx)
-        if let draft { AnnotationRenderer.draw(draft, in: ctx) }
+        // 草稿按「松手后会变成的样子」画（文字标记尤其重要：下划线/删除线预览与落点一致，不跳位）
+        if let draft { AnnotationRenderer.draw(AnnotationCanvasView.textMarkPreview(draft), in: ctx) }
         ctx.restoreGState()
 
-        if let sel = selectedItem, tool == .select || tool == .textBox {
+        // 选中框在任何工具下都显示（绘制/擦除过程中先隐藏，避免干扰）
+        if let sel = selectedItem, draft == nil, !erasing {
             drawSelection(sel, in: ctx)
         }
         if erasing, let settings {
