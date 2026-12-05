@@ -34,17 +34,71 @@ final class AnnotationCanvasView: UIView {
     private var eraserTrail: [CGPoint] = []
     private var didChange = false
 
+    /// 本次手势的主手指：第二根手指落下即放弃本次批注（用户改用双指滚动）
+    private weak var activeTouch: UITouch?
+    /// 主手指最近一次的窗口坐标（自动滚动时按它换算新的画布坐标）
+    private var lastWindowPoint: CGPoint = .zero
+    private var autoScrollTimer: Timer?
+    /// 自动滚动触发区（距可视上下边缘的点数）
+    private let autoScrollEdge: CGFloat = 56
+    /// 自动滚动最大速度（pt / 帧，60fps）
+    private let autoScrollMaxStep: CGFloat = 12
+
     private var k: CGFloat { bounds.width / max(pageSize.width, 1) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
-        isMultipleTouchEnabled = false
+        // 必须允许多指：第二根手指落下时要能主动放弃草稿，把滚动交还给页面
+        isMultipleTouchEnabled = true
         contentMode = .redraw
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        ensureGateInstalled()
+    }
+
+    /// 把滚动闸门装到包裹页面的滚动视图上（幂等；SwiftUI 每次刷新都会走一遍）
+    func ensureGateInstalled() {
+        guard window != nil, let sv = hostScrollView else { return }
+        EditScrollGate.shared.install(on: sv)
+    }
+
+    /// 向上找最近的 UIScrollView（SwiftUI ScrollView 的底板）
+    private var hostScrollView: UIScrollView? {
+        var v: UIView? = superview
+        while let cur = v {
+            if let sv = cur as? UIScrollView { return sv }
+            v = cur.superview
+        }
+        return nil
+    }
+
+    // MARK: - 单指归属
+
+    /// 滚动闸门询问：单指落在这里时，是画布要（拦住页面滚动）还是页面要（照常滚动）？
+    func claimsSingleFinger(at viewPoint: CGPoint) -> Bool {
+        switch tool {
+        case .select:
+            guard k > 0 else { return false }
+            if let sel = selectedItem {
+                if deleteButtonRect(for: sel).contains(viewPoint) { return true }
+                if handleIndex(at: viewPoint, for: sel) != nil { return true }
+            }
+            let q = toPage(viewPoint)
+            return items.contains { $0.hit(q, tolerance: 10 / k) }
+        case .textBox:
+            // 文本工具只用到点按，单指照常滚动页面
+            return false
+        case .highlight, .underline, .strikeOut, .pen, .shape, .redact, .eraser:
+            return true
+        }
+    }
 
     // MARK: - 坐标换算
 
@@ -76,6 +130,13 @@ final class AnnotationCanvasView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let settings, let touch = touches.first else { return }
+        // 第二根手指落下：用户改用双指滚动，放弃本次批注
+        if let active = activeTouch, active !== touch {
+            finishGesture(cancelled: true)
+            return
+        }
+        activeTouch = touch
+        lastWindowPoint = touch.location(in: nil)
         let p = touch.location(in: self)
         let q = toPage(p)
 
@@ -155,12 +216,14 @@ final class AnnotationCanvasView: UIView {
             draft = d
         }
         setNeedsDisplay()
+        // 绘制/擦除期间开启边缘自动滚动：单指也能一路画到页面外
+        if draft != nil || erasing { startAutoScroll() }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let settings, let touch = touches.first else { return }
-        let p = touch.location(in: self)
-        let q = toPage(p)
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        lastWindowPoint = touch.location(in: nil)
+        let q = toPage(touch.location(in: self))
 
         if let h = activeHandle, let base = dragItem {
             var m = base
@@ -182,6 +245,13 @@ final class AnnotationCanvasView: UIView {
             didChange = true
             return
         }
+
+        extend(to: q)
+    }
+
+    /// 把笔迹/橡皮延伸到页面显示空间的点 q（触摸移动与自动滚动共用）
+    private func extend(to q: CGPoint) {
+        guard let settings else { return }
 
         if erasing {
             eraserTrail.append(q)
@@ -207,15 +277,62 @@ final class AnnotationCanvasView: UIView {
         setNeedsDisplay()
     }
 
+    // MARK: - 边缘自动滚动
+
+    private func startAutoScroll() {
+        guard autoScrollTimer == nil, hostScrollView != nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.autoScrollTick()
+        }
+        RunLoop.main.add(t, forMode: .common)   // 触摸跟踪期间也照常触发
+        autoScrollTimer = t
+    }
+
+    private func stopAutoScroll() {
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+    }
+
+    /// 手指停在可视区上下边缘时把页面滚走，并按新的对应位置继续延伸笔迹
+    private func autoScrollTick() {
+        guard draft != nil || erasing, let sv = hostScrollView else {
+            stopAutoScroll()
+            return
+        }
+        let p = sv.convert(lastWindowPoint, from: nil)
+        let vis = sv.bounds
+        var ratio: CGFloat = 0
+        if p.y > vis.maxY - autoScrollEdge {
+            ratio = (p.y - (vis.maxY - autoScrollEdge)) / autoScrollEdge
+        } else if p.y < vis.minY + autoScrollEdge {
+            ratio = -((vis.minY + autoScrollEdge) - p.y) / autoScrollEdge
+        }
+        guard ratio != 0 else { return }
+
+        let step = max(-1, min(1, ratio)) * autoScrollMaxStep
+        let top = -sv.adjustedContentInset.top
+        let bottom = max(top, sv.contentSize.height + sv.adjustedContentInset.bottom - vis.height)
+        let ny = min(max(sv.contentOffset.y + step, top), bottom)
+        guard abs(ny - sv.contentOffset.y) > 0.01 else { return }
+        sv.contentOffset.y = ny
+
+        // 页面滚走后，同一屏幕位置对应的画布坐标变了：按新坐标继续画
+        extend(to: toPage(convert(lastWindowPoint, from: nil)))
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let active = activeTouch, touches.contains(active) else { return }
         finishGesture()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let active = activeTouch, touches.contains(active) else { return }
         finishGesture(cancelled: true)
     }
 
     private func finishGesture(cancelled: Bool = false) {
+        activeTouch = nil
+        stopAutoScroll()
         if activeHandle != nil || (tool == .select && dragItem != nil) {
             if didChange, let id = selectedID, let item = items.first(where: { $0.id == id }) {
                 onEvent?(.mutate(removed: [], upserted: [item], record: true))
@@ -422,6 +539,7 @@ struct AnnotationOverlay: UIViewRepresentable {
         v.selectedID = session.selectedAnnotationID
         v.tool = settings.tool
         v.settings = settings
+        v.ensureGateInstalled()
         v.textRectsProvider = { r in
             MainActor.assumeIsolated { session.textLineRects(pageIndex: pageIndex, displayRect: r) }
         }

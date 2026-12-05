@@ -14,6 +14,7 @@ struct EditPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             toolStrip
+            gestureBanner
 
             // 零高度测量层：量出参数内容的理想高度，面板贴合内容、超高才内部滚动
             paramsContent
@@ -101,6 +102,33 @@ struct EditPanelView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+        }
+    }
+
+    // MARK: - 手势提示
+
+    /// 工具条下方常驻的一行手势说明（单指/双指各干什么）
+    private var gestureBanner: some View {
+        HStack(spacing: 5) {
+            Image(systemName: settings.tool == .select || settings.tool == .textBox
+                  ? "hand.point.up.left" : "hand.draw")
+                .font(.caption2)
+            Text(gestureText)
+                .font(.caption2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.textSub)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+    }
+
+    private var gestureText: String {
+        switch settings.tool {
+        case .select: return "单指：拖动批注 · 按空白处滚动页面"
+        case .textBox: return "单指：滚动页面 · 点按放置文字"
+        default: return "单指：批注（画到上下边缘自动滚屏） · 双指：滚动页面"
         }
     }
 

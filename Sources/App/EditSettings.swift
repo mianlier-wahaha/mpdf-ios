@@ -41,15 +41,15 @@ enum EditTool: String, CaseIterable, Hashable {
 
     var hint: String {
         switch self {
-        case .select: return "点批注选中，可拖动、拖控制点缩放；点 ✕ 删除"
-        case .highlight: return "划选文字精准高亮；扫描件拖动即框选"
-        case .underline: return "划选文字加下划线；扫描件拖动即拉线"
-        case .strikeOut: return "划选文字加删除线；扫描件拖动即拉线"
-        case .pen: return "在页面上按住拖动书写"
-        case .shape: return "在页面上拖动绘制"
-        case .textBox: return "点页面位置，在弹出的输入框里输入文字"
-        case .redact: return "拖动框选要遮盖的区域，保存时自动压平"
-        case .eraser: return "点或拖过要删除的批注"
+        case .select: return "点批注选中，可拖动、拖控制点缩放；点 ✕ 删除。单指按空白处滚动页面"
+        case .highlight: return "单指划选文字精准高亮（扫描件拖动即框选）；双指滚动页面"
+        case .underline: return "单指划选文字加下划线（扫描件拖动即拉线）；双指滚动页面"
+        case .strikeOut: return "单指划选文字加删除线（扫描件拖动即拉线）；双指滚动页面"
+        case .pen: return "单指在页面上按住拖动书写；双指滚动页面"
+        case .shape: return "单指在页面上拖动绘制；双指滚动页面"
+        case .textBox: return "点页面位置，在弹出的输入框里输入文字；单指可滚动页面"
+        case .redact: return "单指拖动框选要遮盖的区域，保存时自动压平；双指滚动页面"
+        case .eraser: return "单指点或拖过要删除的批注；双指滚动页面"
         }
     }
 }
