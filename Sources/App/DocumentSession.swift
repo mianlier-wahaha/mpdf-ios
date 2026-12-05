@@ -1010,6 +1010,58 @@ final class DocumentSession: ObservableObject {
             renderQueue.async { cont.resume(returning: PageRenderer.pngData(input)) }
         }
     }
+
+    /// 导出「图片型 PDF」：逐页栅格化为位图后重新封装成 PDF。
+    /// 结果与预览所见完全一致（含章、水印、批注），但页面文字不可选、不可复制。
+    /// 逐页流式写入，同一时刻内存里只有一页位图。
+    func exportImagePDF(to url: URL, pixelWidth: CGFloat = 1600) async throws {
+        let count = pageSizes.count
+        guard count > 0, let cgDoc else {
+            throw NSError(domain: "mPDF", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "文档没有可导出的页面"])
+        }
+        let seals = try makeSealImages()
+        isExporting = true
+        exportProgress = 0.05
+        defer { isExporting = false; exportProgress = 0 }
+
+        guard let consumer = CGDataConsumer(url: url as CFURL) else {
+            throw NSError(domain: "mPDF", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "无法创建 PDF 文件"])
+        }
+        var firstBox = CGRect(origin: .zero, size: pageSizes[0])
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &firstBox, nil) else {
+            throw NSError(domain: "mPDF", code: 5,
+                          userInfo: [NSLocalizedDescriptionKey: "无法创建 PDF 画布"])
+        }
+
+        for i in 0..<count {
+            try Task.checkCancellation()
+            let scale = pixelWidth / max(pageSizes[i].width, 1)
+            let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: i,
+                                           scale: scale,
+                                           placements: plan.placements.filter { $0.pageIndex == i },
+                                           seals: seals,
+                                           watermark: watermarkEnabled ? watermark : nil,
+                                           annotations: annotations.filter { $0.pageIndex == i })
+            let cg: CGImage? = await withCheckedContinuation { cont in
+                renderQueue.async { cont.resume(returning: PageRenderer.render(input)?.cgImage) }
+            }
+            guard let cg else {
+                ctx.closePDF()
+                try? FileManager.default.removeItem(at: url)
+                throw NSError(domain: "mPDF", code: 6,
+                              userInfo: [NSLocalizedDescriptionKey: "第 \(i + 1) 页栅格化失败"])
+            }
+            var box = CGRect(origin: .zero, size: pageSizes[i])
+            ctx.beginPage(mediaBox: &box)
+            ctx.draw(cg, in: box)
+            ctx.endPage()
+            exportProgress = 0.05 + 0.9 * Double(i + 1) / Double(count)
+        }
+        ctx.closePDF()
+        exportProgress = 1
+    }
 }
 
 /// 导出任务：跨队列传递的只读快照

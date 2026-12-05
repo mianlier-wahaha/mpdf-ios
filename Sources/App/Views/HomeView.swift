@@ -48,6 +48,8 @@ struct HomeView: View {
     @EnvironmentObject private var library: SealLibrary
 
     @State private var importing = false
+    @State private var showScanner = false
+    @State private var showMerge = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -118,6 +120,19 @@ struct HomeView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .sheet(isPresented: $showScanner) {
+            ScanView()
+                .environmentObject(store)
+        }
+        // 调试：--open-merge / --open-scan 直接进入 v2 入口（仅用于截图核对）
+        .navigationDestination(isPresented: $showMerge) {
+            MergeView()
+        }
+        .onAppear {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--open-merge") { showMerge = true }
+            if args.contains("--open-scan") { showScanner = true }
+        }
     }
 
     // MARK: - 区块
@@ -168,8 +183,17 @@ struct HomeView: View {
             .buttonStyle(.plain)
 
             HStack(spacing: Theme.gap) {
-                ComingSoonCard(title: "合并文件", system: "doc.on.doc")
-                ComingSoonCard(title: "相机扫描", system: "camera.viewfinder")
+                NavigationLink {
+                    MergeView()
+                } label: {
+                    ToolCard(title: "合并文件", sub: "多个 PDF 合成一份", system: "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+
+                Button { showScanner = true } label: {
+                    ToolCard(title: "相机扫描", sub: "拍照生成 PDF", system: "camera.viewfinder")
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -220,6 +244,35 @@ private struct ComingSoonCard: View {
             }
         }
         .opacity(0.6)
+    }
+}
+
+/// 首页功能卡片（合并文件 / 相机扫描）
+private struct ToolCard: View {
+    let title: String
+    let sub: String
+    let system: String
+
+    var body: some View {
+        CardBox(padding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: system)
+                        .font(.title3)
+                        .foregroundStyle(Theme.accent)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.textSub)
+                }
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                Text(sub)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSub)
+            }
+        }
     }
 }
 

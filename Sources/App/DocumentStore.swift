@@ -64,7 +64,7 @@ final class DocumentStore: ObservableObject {
     }
 
     /// 重名自动顺延：xxx.pdf → xxx 2.pdf → xxx 3.pdf
-    private func uniqueFileName(for base: String) -> String {
+    func uniqueFileName(for base: String) -> String {
         let fm = FileManager.default
         var candidate = "\(base).pdf"
         var n = 2
@@ -73,6 +73,23 @@ final class DocumentStore: ObservableObject {
             n += 1
         }
         return candidate
+    }
+
+    /// 登记一个已经写进 Documents 的 PDF（合并 / 扫描生成），返回条目
+    @discardableResult
+    func register(fileName: String, displayName: String) -> DocumentItem? {
+        let url = Self.documentsDir.appendingPathComponent(fileName)
+        guard let cg = CGPDFDocument(url as CFURL) else { return nil }
+        // 同名条目已存在就顶掉旧记录，避免重复
+        items.removeAll { $0.fileName == fileName }
+        let item = DocumentItem(fileName: fileName,
+                                displayName: displayName,
+                                pageCount: cg.numberOfPages,
+                                openedAt: Date())
+        items.insert(item, at: 0)
+        save()
+        DocThumbCache.shared.invalidate(fileName: fileName)
+        return item
     }
 
     /// 重新扫描 Documents，把新生成的文件（提取 / 拆分）加入列表

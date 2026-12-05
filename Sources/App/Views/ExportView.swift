@@ -12,8 +12,10 @@ struct ExportView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var busy = false
+    @State private var busyText = "正在生成 PDF…"
     @State private var message: String?
     @State private var exportedDoc: ExportedPDF?
+    @State private var exportFilename = ""
     @State private var showFileExporter = false
     @State private var shareURLs: [URL] = []
     @State private var showShare = false
@@ -59,9 +61,28 @@ struct ExportView: View {
                                 Task { await exportTempThen { url in
                                     if let data = try? Data(contentsOf: url) {
                                         exportedDoc = ExportedPDF(data: data)
+                                        exportFilename = session.item.displayName + "-已盖章"
                                         showFileExporter = true
                                     }
                                 } }
+                            }
+                        }
+                    }
+
+                    CardBox {
+                        VStack(alignment: .leading, spacing: 4) {
+                            SectionLabel(text: "导出")
+                                .padding(.bottom, 4)
+                            ExportRow(title: "导出成图片",
+                                      sub: "PNG · 全部 \(session.pageCount) 页，每页一张",
+                                      system: "photo.on.rectangle") {
+                                Task { await exportPagesAsImages(pages: Array(0..<session.pageCount)) }
+                            }
+                            Divider().overlay(Theme.stroke)
+                            ExportRow(title: "导出成图片型PDF",
+                                      sub: "每页栅格化为图片后封装成 PDF · 文字不可选、不可复制",
+                                      system: "doc.richtext") {
+                                Task { await exportImagePDF() }
                             }
                         }
                     }
@@ -80,7 +101,7 @@ struct ExportView: View {
                             Divider().overlay(Theme.stroke)
                             ExportRow(title: imageRowTitle, sub: imageRowSub,
                                       system: "photo") {
-                                Task { await exportPagesAsImages() }
+                                Task { await exportPagesAsImages(pages: imagePages) }
                             }
                             Divider().overlay(Theme.stroke)
                             ExportRow(title: "打印", sub: "系统打印面板",
@@ -96,7 +117,7 @@ struct ExportView: View {
                         CardBox {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("正在生成 PDF…")
+                                Text(busyText)
                                     .font(.footnote)
                                     .foregroundStyle(Theme.textSub)
                             }
@@ -127,8 +148,11 @@ struct ExportView: View {
             .fileExporter(isPresented: $showFileExporter,
                           document: exportedDoc,
                           contentType: .pdf,
-                          defaultFilename: session.item.displayName + "-已盖章") { result in
+                          defaultFilename: exportFilename.isEmpty
+                            ? session.item.displayName + "-已盖章"
+                            : exportFilename) { result in
                 if case .failure(let err) = result { message = err.localizedDescription }
+                exportFilename = ""
             }
             .sheet(isPresented: $showShare) {
                 if !shareURLs.isEmpty {
@@ -156,9 +180,9 @@ struct ExportView: View {
         }
     }
 
-    /// 导出选中页（或当前页）为 PNG，多页一次性全部生成后一起分享
-    private func exportPagesAsImages() async {
-        let pages = imagePages
+    /// 导出指定页为 PNG，多页一次性全部生成后一起分享
+    private func exportPagesAsImages(pages: [Int]) async {
+        busyText = pages.count > 1 ? "正在生成 \(pages.count) 张图片…" : "正在生成图片…"
         await run {
             var urls: [URL] = []
             for p in pages {
@@ -173,6 +197,20 @@ struct ExportView: View {
             }
             shareURLs = urls
             showShare = true
+        }
+    }
+
+    /// 导出图片型 PDF：生成后走系统「另存为」面板存到文件 App
+    private func exportImagePDF() async {
+        busyText = "正在生成图片型 PDF…"
+        await run {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(session.item.displayName)-图片版.pdf")
+            try await session.exportImagePDF(to: url)
+            let data = try Data(contentsOf: url)
+            exportedDoc = ExportedPDF(data: data)
+            exportFilename = session.item.displayName + "-图片版"
+            showFileExporter = true
         }
     }
 
