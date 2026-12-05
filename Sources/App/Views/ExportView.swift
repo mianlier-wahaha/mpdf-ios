@@ -1,11 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// 导出与分享：覆盖保存 / 另存为 / 分享 / 导出当前页图片 / 打印
+/// 导出与分享：覆盖保存 / 另存为 / 分享 / 导出选中页图片 / 打印
 @MainActor
 struct ExportView: View {
     @ObservedObject var session: DocumentSession
     let currentPage: Int
+    /// 页面管理里的选择集；非空时「导出选中页为图片」导出这些页
+    var selectedPages: [Int] = []
 
     @Environment(\.dismiss) private var dismiss
 
@@ -13,8 +15,28 @@ struct ExportView: View {
     @State private var message: String?
     @State private var exportedDoc: ExportedPDF?
     @State private var showFileExporter = false
-    @State private var shareURL: URL?
+    @State private var shareURLs: [URL] = []
     @State private var showShare = false
+
+    /// 导出图片的目标页：优先用页面管理的选择集，否则当前页
+    private var imagePages: [Int] {
+        let valid = selectedPages.filter { $0 >= 0 && $0 < session.pageCount }.sorted()
+        if !valid.isEmpty { return valid }
+        return [min(max(currentPage, 0), max(session.pageCount - 1, 0))]
+    }
+
+    private var imageRowTitle: String {
+        imagePages.count > 1 ? "导出选中页为图片" : "导出第 \(imagePages[0] + 1) 页为图片"
+    }
+
+    private var imageRowSub: String {
+        if imagePages.count > 1 {
+            let list = imagePages.prefix(6).map { "\($0 + 1)" }.joined(separator: "、")
+            let more = imagePages.count > 6 ? " 等" : ""
+            return "PNG · 共 \(imagePages.count) 页（第 \(list)\(more) 页）"
+        }
+        return "PNG"
+    }
 
     var body: some View {
         NavigationStack {
@@ -51,26 +73,14 @@ struct ExportView: View {
                             ExportRow(title: "分享 PDF", sub: "带章与水印的完整文档",
                                       system: "square.and.arrow.up") {
                                 Task { await exportTempThen { url in
-                                    shareURL = url
+                                    shareURLs = [url]
                                     showShare = true
                                 } }
                             }
                             Divider().overlay(Theme.stroke)
-                            ExportRow(title: "导出第 \(currentPage + 1) 页为图片", sub: "PNG",
+                            ExportRow(title: imageRowTitle, sub: imageRowSub,
                                       system: "photo") {
-                                Task {
-                                    await run {
-                                        guard let data = await session.exportPagePNG(index: currentPage) else {
-                                            throw NSError(domain: "mPDF", code: 2,
-                                                          userInfo: [NSLocalizedDescriptionKey: "导出图片失败"])
-                                        }
-                                        let url = FileManager.default.temporaryDirectory
-                                            .appendingPathComponent("mPDF-第\(currentPage + 1)页.png")
-                                        try data.write(to: url, options: .atomic)
-                                        shareURL = url
-                                        showShare = true
-                                    }
-                                }
+                                Task { await exportPagesAsImages() }
                             }
                             Divider().overlay(Theme.stroke)
                             ExportRow(title: "打印", sub: "系统打印面板",
@@ -121,8 +131,8 @@ struct ExportView: View {
                 if case .failure(let err) = result { message = err.localizedDescription }
             }
             .sheet(isPresented: $showShare) {
-                if let shareURL {
-                    ShareSheet(items: [shareURL])
+                if !shareURLs.isEmpty {
+                    ShareSheet(items: shareURLs)
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -146,6 +156,26 @@ struct ExportView: View {
         }
     }
 
+    /// 导出选中页（或当前页）为 PNG，多页一次性全部生成后一起分享
+    private func exportPagesAsImages() async {
+        let pages = imagePages
+        await run {
+            var urls: [URL] = []
+            for p in pages {
+                guard let data = await session.exportPagePNG(index: p) else {
+                    throw NSError(domain: "mPDF", code: 2,
+                                  userInfo: [NSLocalizedDescriptionKey: "第 \(p + 1) 页导出图片失败"])
+                }
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("\(session.item.displayName)-第\(p + 1)页.png")
+                try data.write(to: url, options: .atomic)
+                urls.append(url)
+            }
+            shareURLs = urls
+            showShare = true
+        }
+    }
+
     private func run(_ work: @escaping () async throws -> Void,
                      then: (() -> Void)? = nil) async {
         busy = true
@@ -159,7 +189,7 @@ struct ExportView: View {
     }
 }
 
-/// 导出操作行：图标 + 标题/副标题 + 箭头
+/// 导出操作行：图标 + 标题/副标题 + 箭头。整行（含空白处）都可点。
 private struct ExportRow: View {
     let title: String
     let sub: String
@@ -187,6 +217,9 @@ private struct ExportRow: View {
                     .foregroundStyle(Theme.textSub)
             }
             .padding(.vertical, 8)
+            // 撑满整行并把整块矩形都算作点击区域（否则只有文字/图标响应）
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

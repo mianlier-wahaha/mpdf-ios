@@ -60,11 +60,13 @@ public enum PDFExporter {
 
     /// 多章版本：placement.sealKey 对应 seals 字典的键
     /// watermark：可选文本水印层，绘制在原页之上、章之下；watermarkPages 为 0-based 闭区间页码（nil = 全部页）
+    /// annotations：批注层（页面显示空间，原点左上、y 向下），画在水印之上、章之下
     public static func export(input: URL, output: URL,
                               placements: [StampPlacement],
                               seals: [Int: CGImage],
                               watermark: WatermarkConfig? = nil,
-                              watermarkPages: ClosedRange<Int>? = nil) throws {
+                              watermarkPages: ClosedRange<Int>? = nil,
+                              annotations: [AnnotationItem] = []) throws {
         guard let doc = CGPDFDocument(input as CFURL) else { throw SealError.cannotOpenInput }
         let pageCount = doc.numberOfPages
         // PDFKit 侧文档：用于压平原文件的注释层（外部工具如 PDF Expert 未压平的印章/批注）。
@@ -89,6 +91,9 @@ public enum PDFExporter {
 
         var byPage: [Int: [StampPlacement]] = [:]
         for p in placements { byPage[p.pageIndex, default: []].append(p) }
+
+        var annByPage: [Int: [AnnotationItem]] = [:]
+        for a in annotations { annByPage[a.pageIndex, default: []].append(a) }
 
         // 按显示尺寸分组（组内保持页序）
         var groups: [String: [PageMeta]] = [:]
@@ -144,6 +149,15 @@ public enum PDFExporter {
                 if let wm = watermark,
                    watermarkPages?.contains(m.index) ?? true {
                     WatermarkRenderer.draw(wm, in: ctx, pageSize: m.size)
+                }
+
+                // 批注层：AnnotationRenderer 约定 y 向下、原点左上，这里把 PDF 上下文翻成同一坐标系
+                if let anns = annByPage[m.index], !anns.isEmpty {
+                    ctx.saveGState()
+                    ctx.translateBy(x: 0, y: m.size.height)
+                    ctx.scaleBy(x: 1, y: -1)
+                    AnnotationRenderer.draw(anns, in: ctx)
+                    ctx.restoreGState()
                 }
 
                 for pl in (byPage[m.index] ?? []).sorted(by: { $0.source.minX < $1.source.minX }) {

@@ -5,10 +5,17 @@ struct WorkspaceView: View {
     @ObservedObject var library: SealLibrary
     @EnvironmentObject private var store: DocumentStore
 
+    @StateObject private var editSettings = EditSettings()
     @State private var mode: WorkspaceMode
     @State private var currentPage = 0
     @State private var placingSealID: UUID?
     @State private var showExport = false
+    /// 页面管理的选择集：导出界面据此「导出选中页为图片」
+    @State private var pageSelection: Set<Int> = []
+    /// 文本工具待输入的内容
+    @State private var showTextInput = false
+    @State private var textDraft = ""
+    @State private var pendingText: (page: Int, point: CGPoint, existing: UUID?)?
 
     /// 调试入口可指定初始分段（--open-pages 直接进页面管理）
     @MainActor
@@ -24,7 +31,7 @@ struct WorkspaceView: View {
                 modeBar
 
                 if mode == .pages {
-                    PageManagerView(session: session) { i in
+                    PageManagerView(session: session, selection: $pageSelection) { i in
                         currentPage = i
                         mode = .preview
                     }
@@ -32,10 +39,24 @@ struct WorkspaceView: View {
                     PageCanvasView(session: session,
                                    mode: mode,
                                    placingSealID: mode == .stamp ? placingSealID : nil,
-                                   currentPage: $currentPage)
+                                   currentPage: $currentPage,
+                                   editSettings: editSettings,
+                                   onRequestText: { page, point, existing in
+                                       requestText(page: page, point: point, existing: existing)
+                                   })
 
                     if mode == .preview {
                         previewFooter
+                    } else if mode == .edit {
+                        EditPanelView(session: session,
+                                      settings: editSettings,
+                                      maxPanelHeight: geo.size.height * 0.5,
+                                      onEditText: { a in
+                                          requestText(page: a.pageIndex,
+                                                      point: a.points.first ?? .zero,
+                                                      existing: a.id)
+                                      },
+                                      onDone: { mode = .preview })
                     } else {
                         // 面板高度随内容自适应，上限为可视区的一半
                         StampPanelView(session: session, library: library,
@@ -72,10 +93,17 @@ struct WorkspaceView: View {
             }
         }
         .sheet(isPresented: $showExport) {
-            ExportView(session: session, currentPage: currentPage)
+            ExportView(session: session, currentPage: currentPage,
+                       selectedPages: pageSelection.sorted())
+        }
+        .alert("输入文字", isPresented: $showTextInput) {
+            TextField("文字", text: $textDraft)
+            Button("取消", role: .cancel) { pendingText = nil }
+            Button("确定") { commitText() }
         }
         .onChange(of: session.pageCount) { _, n in
             if currentPage >= n { currentPage = max(0, n - 1) }
+            pageSelection = pageSelection.filter { $0 < n }
         }
         .onAppear {
             store.markOpened(session.item)
@@ -85,6 +113,62 @@ struct WorkspaceView: View {
                let seal = library.seals.first, session.qifeng.isEmpty, session.body.isEmpty {
                 session.addQifeng(seal: seal)
                 session.addBody(seal: seal, pageIndex: 0, anchorX: 0.3, anchorY: 0.78)
+            }
+            // 调试：--demo-selection 预选前 3 页，--open-export 直接弹出导出界面
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--demo-selection") {
+                pageSelection = Set(0..<min(3, session.pageCount))
+            }
+            if args.contains("--open-export") {
+                showExport = true
+            }
+            // 调试：--demo-annotations 落一批各类批注，用于核对编辑分区渲染
+            if ProcessInfo.processInfo.arguments.contains("--demo-annotations"),
+               session.annotations.isEmpty, session.pageCount > 0 {
+                session.applyAnnotationEdit(removed: [], upserted: [
+                    AnnotationItem(kind: .rect, pageIndex: 0,
+                                   points: [CGPoint(x: 60, y: 80), CGPoint(x: 300, y: 180)],
+                                   stroke: .red, lineWidth: 3),
+                    AnnotationItem(kind: .arrow, pageIndex: 0,
+                                   points: [CGPoint(x: 80, y: 240), CGPoint(x: 280, y: 320)],
+                                   stroke: .blue, lineWidth: 3),
+                    AnnotationItem(kind: .text, pageIndex: 0,
+                                   points: [CGPoint(x: 70, y: 380)], text: "批注测试",
+                                   stroke: .red, fontSize: 20),
+                    AnnotationItem(kind: .highlight, pageIndex: 0,
+                                   rects: [CGRect(x: 70, y: 440, width: 220, height: 20)],
+                                   stroke: .yellow),
+                    AnnotationItem(kind: .underline, pageIndex: 0,
+                                   rects: [CGRect(x: 70, y: 480, width: 220, height: 20)],
+                                   stroke: .red, lineWidth: 2, wavy: true),
+                    AnnotationItem(kind: .pen, pageIndex: 0,
+                                   points: [CGPoint(x: 70, y: 540), CGPoint(x: 120, y: 560),
+                                            CGPoint(x: 180, y: 540), CGPoint(x: 240, y: 565)],
+                                   stroke: .green, lineWidth: 3),
+                    AnnotationItem(kind: .redact, pageIndex: 0,
+                                   points: [CGPoint(x: 320, y: 400), CGPoint(x: 470, y: 450)],
+                                   fill: .black)
+                ], record: false)
+            }
+            // 调试：--demo-rotate / --demo-measure 验证批注是否跟随页面内容
+            if args.contains("--demo-rotate") {
+                session.rotatePages([0])
+            }
+            if args.contains("--demo-measure") {
+                let pt = 72.0 / 25.4
+                session.resizePages([0], widthPt: CGFloat(148 * pt), heightPt: CGFloat(210 * pt),
+                                    ax: 1, ay: 1)
+            }
+            // 调试：--demo-export 把带批注的文档导出到 Documents（用于从容器拉回来核对导出结果）
+            if args.contains("--demo-export") {
+                let url = DocumentStore.documentsDir.appendingPathComponent("导出验证.pdf")
+                Task { try? await session.export(to: url) }
+            }
+            // 横向 A4 + 左上锚点：内容缩到左上，右侧与下方留白（便于核对批注是否跟随）
+            if args.contains("--demo-measure-landscape") {
+                let pt = 72.0 / 25.4
+                session.resizePages([0], widthPt: CGFloat(297 * pt), heightPt: CGFloat(210 * pt),
+                                    ax: 0, ay: 0)
             }
         }
         .onChange(of: session.item.isDirty) { _, dirty in
@@ -100,6 +184,25 @@ struct WorkspaceView: View {
         } message: {
             Text(session.errorMessage ?? "")
         }
+    }
+
+    /// 文本工具：请求输入（新建或改字）
+    private func requestText(page: Int, point: CGPoint, existing: UUID?) {
+        pendingText = (page, point, existing)
+        if let existing, let a = session.annotations.first(where: { $0.id == existing }) {
+            textDraft = a.text
+        } else {
+            textDraft = ""
+        }
+        showTextInput = true
+    }
+
+    private func commitText() {
+        guard let p = pendingText else { return }
+        session.setAnnotationText(id: p.existing, pageIndex: p.page, at: p.point,
+                                  text: textDraft, settings: editSettings)
+        pendingText = nil
+        textDraft = ""
     }
 
     /// 预览模式底栏：缩略图条 + 页码，贴到屏幕下沿（统一间距）

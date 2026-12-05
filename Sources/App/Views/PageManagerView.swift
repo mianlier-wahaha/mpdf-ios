@@ -5,16 +5,18 @@ import UniformTypeIdentifiers
 struct PageManagerView: View {
     @ObservedObject var session: DocumentSession
     @EnvironmentObject private var store: DocumentStore
+    /// 选择集由工作区持有：导出界面要据此「导出选中页为图片」
+    @Binding var selection: Set<Int>
     /// 非选择态下点某页 → 跳到预览该页
     var onOpenPage: (Int) -> Void = { _ in }
 
-    @State private var selection: Set<Int> = []
     /// 是否处于「选择」态：开启后点选页面才改选中，否则点页面跳到预览
     @State private var isSelecting = false
     @State private var message: String?
     @State private var showInsertFile = false
     @State private var confirmDelete = false
     @State private var confirmGrayscale = false
+    @State private var showMeasure = false
 
     private let columns = [GridItem(.flexible(), spacing: 10),
                            GridItem(.flexible(), spacing: 10),
@@ -78,6 +80,15 @@ struct PageManagerView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+        .sheet(isPresented: $showMeasure) {
+            MeasureSheet(session: session, selection: selection)
+        }
+        .onAppear {
+            // 调试：--open-measure 直接弹出度量弹窗（截图核对用）
+            if ProcessInfo.processInfo.arguments.contains("--open-measure") {
+                showMeasure = true
+            }
         }
     }
 
@@ -160,6 +171,10 @@ struct PageManagerView: View {
                 message = "已提取到文档列表：\(url.lastPathComponent)"
             }
             .disabled(selection.isEmpty)
+
+            ActionButton(title: "度量", system: "ruler") {
+                showMeasure = true
+            }
 
             Menu {
                 Button { session.insertBlankPage(at: insertIndex) } label: {

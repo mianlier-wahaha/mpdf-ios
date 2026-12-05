@@ -16,6 +16,8 @@ enum PageRenderer {
         var placements: [StampPlacement]
         var seals: [Int: CGImage]
         var watermark: WatermarkConfig?
+        /// 本页批注（预览走叠加层，这里只用于导出 PNG）
+        var annotations: [AnnotationItem] = []
     }
 
     static func render(_ input: Input) -> UIImage? {
@@ -52,6 +54,15 @@ enum PageRenderer {
 
         if let wm = input.watermark {
             WatermarkRenderer.draw(wm, in: ctx, pageSize: size)
+        }
+
+        // 批注层：画在原页与水印之上、章之下（遮挡类批注才能盖住正文）
+        if !input.annotations.isEmpty {
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            AnnotationRenderer.draw(input.annotations, in: ctx)
+            ctx.restoreGState()
         }
 
         for pl in input.placements.sorted(by: { $0.source.minX < $1.source.minX }) {

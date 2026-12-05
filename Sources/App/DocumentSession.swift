@@ -4,15 +4,20 @@ import UIKit
 @preconcurrency import CoreGraphics
 import Combine
 
-/// 撤销快照：印章实例 + 文档数据（页面操作时非 nil）+ 稳定页面 ID
+/// 撤销快照：印章实例 + 批注 + 文档数据（页面操作时非 nil）+ 稳定页面 ID
 struct SessionSnapshot: Equatable {
     var qifeng: [QifengInstance]
     var body: [BodyStamp]
+    /// 批注（编辑分区）
+    var annotations: [AnnotationItem] = []
     /// 页面操作前的文档数据；nil 表示该步只改了印章
     var docData: Data?
     var pageIDs: [UUID]
 
-    var stampOnly: SessionSnapshot { SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs) }
+    var stampOnly: SessionSnapshot {
+        SessionSnapshot(qifeng: qifeng, body: body, annotations: annotations,
+                        docData: nil, pageIDs: pageIDs)
+    }
 }
 
 /// 单个文档会话：页面尺寸、章实例、页面操作、撤销栈、预览渲染与导出
@@ -24,6 +29,9 @@ final class DocumentSession: ObservableObject {
     @Published private(set) var pageIDs: [UUID] = []
     @Published private(set) var qifeng: [QifengInstance] = []
     @Published private(set) var body: [BodyStamp] = []
+    /// 批注（编辑分区）
+    @Published private(set) var annotations: [AnnotationItem] = []
+    @Published var selectedAnnotationID: UUID?
     @Published var watermark = WatermarkConfig(text: "内部资料")
     @Published var watermarkEnabled = false
     @Published private(set) var plan = StampPlanner.Plan(placements: [], sealKeys: [:], missing: [])
@@ -76,7 +84,8 @@ final class DocumentSession: ObservableObject {
     var missingSeals: [UUID] { plan.missing }
 
     private var snapshot: SessionSnapshot {
-        SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs)
+        SessionSnapshot(qifeng: qifeng, body: body, annotations: annotations,
+                        docData: nil, pageIDs: pageIDs)
     }
 
     init(item: DocumentItem, library: SealLibrary) {
@@ -192,14 +201,16 @@ final class DocumentSession: ObservableObject {
 
     /// 含文档数据的当前快照（页面操作后用于撤销栈）
     private func fullSnapshot() -> SessionSnapshot {
-        SessionSnapshot(qifeng: qifeng, body: body,
+        SessionSnapshot(qifeng: qifeng, body: body, annotations: annotations,
                         docData: try? Data(contentsOf: workURL), pageIDs: pageIDs)
     }
 
     private func restore(_ snap: SessionSnapshot) {
         qifeng = snap.qifeng
         body = snap.body
+        annotations = snap.annotations
         selectedBodyID = nil
+        selectedAnnotationID = nil
         if let data = snap.docData {
             try? data.write(to: workURL, options: .atomic)
             pageIDs = snap.pageIDs
@@ -303,8 +314,98 @@ final class DocumentSession: ObservableObject {
         return body.first { $0.id == id }
     }
 
-    // MARK: - 水印
+    // MARK: - 批注（编辑分区）
 
+    func annotations(forPage index: Int) -> [AnnotationItem] {
+        annotations.filter { $0.pageIndex == index }
+    }
+
+    var selectedAnnotation: AnnotationItem? {
+        guard let id = selectedAnnotationID else { return nil }
+        return annotations.first { $0.id == id }
+    }
+
+    /// 批注统一变更入口：删除 removed 里的、按 id 覆盖或追加 upserted。
+    /// record = false 用于连续手势（配合 beginLive / endLive 落一条撤销记录）。
+    func applyAnnotationEdit(removed: Set<UUID>, upserted: [AnnotationItem], record: Bool) {
+        if removed.isEmpty && upserted.isEmpty { return }
+        if record { pushUndo(snapshot) }
+        var list = annotations
+        if !removed.isEmpty { list.removeAll { removed.contains($0.id) } }
+        for item in upserted {
+            if let i = list.firstIndex(where: { $0.id == item.id }) {
+                list[i] = item
+            } else {
+                list.append(item)
+            }
+        }
+        annotations = list
+        version &+= 1
+        item.isDirty = isDirty
+    }
+
+    /// 连续改属性（滑杆等）：先 beginLive()，过程 record: false，结束 endLive()
+    func updateAnnotationLive(_ a: AnnotationItem) {
+        applyAnnotationEdit(removed: [], upserted: [a], record: false)
+    }
+
+    /// 文本批注：新建或改字
+    func setAnnotationText(id: UUID?, pageIndex: Int, at point: CGPoint,
+                           text: String, settings: EditSettings) {
+        let trimmed = text
+        guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let id, var existing = annotations.first(where: { $0.id == id }) {
+            existing.text = trimmed
+            applyAnnotationEdit(removed: [], upserted: [existing], record: true)
+            selectedAnnotationID = id
+            return
+        }
+        var a = AnnotationItem(kind: .text, pageIndex: pageIndex,
+                               points: [point],
+                               text: trimmed,
+                               stroke: settings.textColor,
+                               fill: settings.textBg,
+                               fontSize: settings.textSize,
+                               bold: settings.textBold,
+                               italic: settings.textItalic,
+                               rotation: settings.textRotation)
+        a.points = [point]
+        applyAnnotationEdit(removed: [], upserted: [a], record: true)
+        selectedAnnotationID = a.id
+    }
+
+    /// 划选文字：返回逐行矩形（页面显示空间 pt，原点左上、y 向下）。
+    /// 页面没有文字层（扫描件）时返回 nil，调用方降级为框选 / 拉线。
+    func textLineRects(pageIndex: Int, displayRect r: CGRect) -> [CGRect]? {
+        guard let kit = kitDoc, let page = kit.page(at: pageIndex),
+              let cg = cgDoc?.page(at: pageIndex + 1) else { return nil }
+        let (angle, size, mb) = PageBox.rotationAndSize(of: cg)
+        let t = PageBox.displayTransform(angle: angle, mediaBox: mb)
+        let inv = t.inverted()
+        func toUser(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x, y: size.height - p.y).applying(inv)
+        }
+        let a = toUser(CGPoint(x: r.minX, y: r.minY))
+        let b = toUser(CGPoint(x: r.maxX, y: r.maxY))
+        let userRect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                              width: abs(a.x - b.x), height: abs(a.y - b.y))
+        guard userRect.width > 0.5, userRect.height > 0.5,
+              let sel = page.selection(for: userRect) else { return nil }
+        var out: [CGRect] = []
+        for line in sel.selectionsByLine() {
+            let lb = line.bounds(for: page)
+            guard lb.width > 0.5, lb.height > 0.5 else { continue }
+            let p1 = CGPoint(x: lb.minX, y: lb.minY).applying(t)
+            let p2 = CGPoint(x: lb.maxX, y: lb.maxY).applying(t)
+            out.append(CGRect(x: min(p1.x, p2.x),
+                              y: size.height - max(p1.y, p2.y),
+                              width: abs(p2.x - p1.x),
+                              height: abs(p2.y - p1.y)))
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    // MARK: - 水印
     func setWatermark(_ cfg: WatermarkConfig, enabled: Bool) {
         watermark = cfg
         watermarkEnabled = enabled
@@ -362,17 +463,52 @@ final class DocumentSession: ObservableObject {
         if let sel = selectedBodyID, !body.contains(where: { $0.id == sel }) {
             selectedBodyID = nil
         }
+        // 批注跟随页面：所在页被删则丢弃
+        annotations = annotations.compactMap { a in
+            guard a.pageIndex < oldIDs.count, let j = map[a.pageIndex] else { return nil }
+            var a = a
+            a.pageIndex = j
+            return a
+        }
+        if let sel = selectedAnnotationID, !annotations.contains(where: { $0.id == sel }) {
+            selectedAnnotationID = nil
+        }
     }
 
     /// 旋转所选页（顺时针 90°）
     func rotatePages(_ indices: [Int]) {
         guard !indices.isEmpty else { return }
+        let targets = Set(indices.filter { $0 >= 0 && $0 < pageCount })
+        let oldSizes = pageSizes
         mutatePages { kit in
-            for i in indices where i >= 0 && i < kit.pageCount {
+            for i in targets.sorted() where i >= 0 && i < kit.pageCount {
                 guard let page = kit.page(at: i) else { continue }
                 page.rotation = (page.rotation + 90) % 360
             }
         }
+        // 批注是叠加层（不在 PDF 里），页面顺时针转 90° 后要跟着内容一起转：
+        // 显示空间（y 向下）里 (x, y) → (旧页高 - y, x)
+        guard !annotations.isEmpty, !targets.isEmpty else { return }
+        annotations = annotations.map { a in
+            guard targets.contains(a.pageIndex),
+                  oldSizes.indices.contains(a.pageIndex) else { return a }
+            let oldH = oldSizes[a.pageIndex].height
+            func map(_ p: CGPoint) -> CGPoint { CGPoint(x: oldH - p.y, y: p.x) }
+            var a = a
+            a.points = a.points.map(map)
+            a.rects = a.rects.map { r in
+                let p1 = map(CGPoint(x: r.minX, y: r.minY))
+                let p2 = map(CGPoint(x: r.maxX, y: r.maxY))
+                return CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
+                              width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+            }
+            if a.kind == .text {
+                a.rotation = (a.rotation + 90).truncatingRemainder(dividingBy: 360)
+            }
+            return a
+        }
+        version &+= 1
+        item.isDirty = isDirty
     }
 
     /// 删除所选页（至少保留一页）
@@ -502,6 +638,102 @@ final class DocumentSession: ObservableObject {
             urls.append(url)
         }
         return urls
+    }
+
+    /// 度量：把指定页画幅改为新尺寸（pt），内容等比放缩后按九宫格锚点摆放（放大补白边 / 缩小留白）。
+    /// ax / ay ∈ 0...2：水平 左/中/右，垂直 上/中/下（以显示坐标为准）。页序与页面 ID 不变。
+    func resizePages(_ indices: [Int], widthPt: CGFloat, heightPt: CGFloat, ax: Int, ay: Int) {
+        guard let kit = kitDoc else { return }
+        let targets = indices.filter { $0 >= 0 && $0 < kit.pageCount }.sorted()
+        guard !targets.isEmpty, widthPt > 5, heightPt > 5 else {
+            errorMessage = "请输入有效的宽高（mm，需大于 10）"
+            return
+        }
+        let before = fullSnapshot()
+        isBusy = true
+        defer { isBusy = false }
+
+        // 每页的内容变换（缩放 + 平移），用于让批注跟随内容
+        var transforms: [Int: (scale: CGFloat, dx: CGFloat, dy: CGFloat, oldH: CGFloat)] = [:]
+
+        let tmp = workURL.deletingLastPathComponent()
+            .appendingPathComponent(".resize-\(UUID().uuidString).pdf")
+        guard let consumer = CGDataConsumer(url: tmp as CFURL) else {
+            errorMessage = "创建画幅文档失败"
+            return
+        }
+        var mbBox = CGRect(x: 0, y: 0, width: widthPt, height: heightPt)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &mbBox, nil) else {
+            errorMessage = "创建画幅文档失败"
+            return
+        }
+        for i in targets {
+            guard let p = kit.page(at: i) else { continue }
+            let os = PageBox.displayedSize(p)
+            guard os.width > 1, os.height > 1 else { continue }
+            // 等比放缩适配新画幅（不裁切，信息不丢失）；锚点只决定留白方向
+            let scale = min(widthPt / os.width, heightPt / os.height)
+            let sw = os.width * scale, sh = os.height * scale
+            let dx: CGFloat
+            switch ax { case 0: dx = 0; case 2: dx = widthPt - sw; default: dx = (widthPt - sw) / 2 }
+            let dy: CGFloat
+            switch ay { case 0: dy = heightPt - sh; case 2: dy = 0; default: dy = (heightPt - sh) / 2 }
+            transforms[i] = (scale, dx, dy, os.height)
+            var box = CGRect(x: 0, y: 0, width: widthPt, height: heightPt)
+            ctx.beginPage(mediaBox: &box)
+            ctx.saveGState()
+            ctx.translateBy(x: dx, y: dy)
+            ctx.scaleBy(x: scale, y: scale)
+            // PDFPage.draw 自动处理 /Rotate，绘制后内容占据 (0,0)-(显示宽, 显示高)
+            p.draw(with: .mediaBox, to: ctx)
+            ctx.restoreGState()
+            ctx.endPage()
+        }
+        ctx.closePDF()
+
+        guard let nd = PDFDocument(url: tmp) else {
+            try? FileManager.default.removeItem(at: tmp)
+            errorMessage = "画幅调整失败"
+            return
+        }
+        var ok = true
+        for (k, i) in targets.enumerated() {
+            guard let np = nd.page(at: k) else { ok = false; continue }
+            kit.removePage(at: i)
+            kit.insert(np, at: i)
+        }
+        try? FileManager.default.removeItem(at: tmp)
+        guard ok, kit.write(to: workURL) else {
+            errorMessage = "写入工作副本失败"
+            return
+        }
+        pushUndo(before)
+        reloadFromWork(keepPageIDs: true)
+
+        // 批注是叠加层：按同一套「缩放 + 平移」把它们搬到新画幅上
+        // （PDF 空间 y 向上 → 显示空间 y 向下：y' = 新页高 - (dy + (旧页高 - y) * scale)）
+        if !annotations.isEmpty, !transforms.isEmpty {
+            annotations = annotations.map { a in
+                guard let t = transforms[a.pageIndex] else { return a }
+                func map(_ p: CGPoint) -> CGPoint {
+                    CGPoint(x: t.dx + p.x * t.scale,
+                            y: heightPt - (t.dy + (t.oldH - p.y) * t.scale))
+                }
+                var a = a
+                a.points = a.points.map(map)
+                a.rects = a.rects.map { r in
+                    let p1 = map(CGPoint(x: r.minX, y: r.minY))
+                    let p2 = map(CGPoint(x: r.maxX, y: r.maxY))
+                    return CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
+                                  width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+                }
+                a.lineWidth = a.lineWidth * Double(t.scale)
+                a.fontSize = a.fontSize * Double(t.scale)
+                return a
+            }
+            version &+= 1
+            item.isDirty = isDirty
+        }
     }
 
     /// 转黑白（灰度）。iOS 无 QuartzFilters，改用灰度位图重写，文字将不可选
@@ -679,17 +911,19 @@ final class DocumentSession: ObservableObject {
         let placements = plan.placements
         let seals = try makeSealImages()
         let wm = watermarkEnabled ? watermark : nil
+        let anns = annotations
         isExporting = true
         exportProgress = 0.1
         defer { isExporting = false; exportProgress = 0 }
         let job = ExportJob(input: input, output: url, placements: placements,
-                            seals: seals, watermark: wm)
+                            seals: seals, watermark: wm, annotations: anns)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             renderQueue.async {
                 do {
                     try PDFExporter.export(input: job.input, output: job.output,
                                            placements: job.placements, seals: job.seals,
-                                           watermark: job.watermark, watermarkPages: nil)
+                                           watermark: job.watermark, watermarkPages: nil,
+                                           annotations: job.annotations)
                     cont.resume()
                 } catch {
                     cont.resume(throwing: error)
@@ -711,7 +945,8 @@ final class DocumentSession: ObservableObject {
             throw error
         }
         // 已落盘：工作副本与源文件一致，标记为干净
-        savedSnapshot = SessionSnapshot(qifeng: qifeng, body: body, docData: nil, pageIDs: pageIDs)
+        savedSnapshot = SessionSnapshot(qifeng: qifeng, body: body, annotations: annotations,
+                                        docData: nil, pageIDs: pageIDs)
         item.isDirty = false
         version &+= 1
     }
@@ -730,7 +965,7 @@ final class DocumentSession: ObservableObject {
         }
     }
 
-    /// 当前页导出 PNG
+    /// 指定页导出 PNG（带章、水印与批注）
     func exportPagePNG(index: Int, width: CGFloat = 1600) async -> Data? {
         guard let cgDoc, index >= 0, index < pageSizes.count else { return nil }
         let scale = width / max(pageSizes[index].width, 1)
@@ -738,7 +973,8 @@ final class DocumentSession: ObservableObject {
         guard let seals = try? makeSealImages() else { return nil }
         let input = PageRenderer.Input(cgDoc: cgDoc, kitDoc: kitDoc, pageIndex: index,
                                        scale: scale, placements: placements,
-                                       seals: seals, watermark: watermarkEnabled ? watermark : nil)
+                                       seals: seals, watermark: watermarkEnabled ? watermark : nil,
+                                       annotations: annotations.filter { $0.pageIndex == index })
         return await withCheckedContinuation { cont in
             renderQueue.async { cont.resume(returning: PageRenderer.pngData(input)) }
         }
@@ -752,6 +988,7 @@ private struct ExportJob: @unchecked Sendable {
     let placements: [StampPlacement]
     let seals: [Int: CGImage]
     let watermark: WatermarkConfig?
+    let annotations: [AnnotationItem]
 }
 
 /// 渲染并发闸门：限制同时进行的页面渲染数，超出的排队等待（不堆积内存）

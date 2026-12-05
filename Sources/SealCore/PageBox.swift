@@ -25,19 +25,26 @@ public enum PageBox {
         }
     }
 
+    /// 「原始用户空间 → 显示空间」的变换矩阵（`applyDisplayTransform` 的矩阵形式，
+    /// 供需要反向换算的场景使用，例如把显示坐标换回 PDF 用户空间做文字划选）。
+    public static func displayTransform(angle: Int, mediaBox mb: CGRect) -> CGAffineTransform {
+        switch angle {
+        case 90:
+            return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: mb.width)
+        case 180:
+            return CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: mb.width, ty: mb.height)
+        case 270:
+            return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: mb.height, ty: 0)
+        default:
+            return .identity
+        }
+    }
+
     /// 把当前上下文从「原始用户空间」变换到「显示空间」（即 /Rotate 已生效的坐标系）。
     /// 调用方负责 saveGState/restoreGState；变换后即可直接按显示坐标绘制（章、水印、位图）。
     public static func applyDisplayTransform(angle: Int, mediaBox mb: CGRect, in ctx: CGContext) {
-        switch angle {
-        case 90:
-            ctx.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: mb.width))
-        case 180:
-            ctx.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: mb.width, ty: mb.height))
-        case 270:
-            ctx.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: mb.height, ty: 0))
-        default:
-            break
-        }
+        let t = displayTransform(angle: angle, mediaBox: mb)
+        if t != .identity { ctx.concatenate(t) }
     }
 
     /// 分组键：两位小数，避免 Int 截断把尺寸相差 <1pt 的页并入同组（套错 mediaBox）

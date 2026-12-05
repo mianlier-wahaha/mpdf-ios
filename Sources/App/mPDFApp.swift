@@ -26,6 +26,7 @@ struct RootView: View {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--open-pages") { return .pages }
         if args.contains("--open-stamp") { return .stamp }
+        if args.contains("--open-edit") { return .edit }
         return nil
     }
 
@@ -74,6 +75,9 @@ struct RootView: View {
             let wantsDoc = args.contains("--open-doc")
                 || args.contains("--open-stamp")
                 || args.contains("--open-pages")
+                || args.contains("--open-edit")
+                || args.contains("--open-export")
+                || args.contains("--open-measure")
             if wantsDoc, homePath.isEmpty, let first = store.items.first {
                 homePath = [first]
             }

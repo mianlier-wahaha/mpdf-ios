@@ -5,6 +5,7 @@ enum WorkspaceMode: String, CaseIterable {
     case preview = "预览"
     case stamp = "盖章"
     case pages = "页面"
+    case edit = "编辑"
 }
 
 /// 连续滚动的页面画布：每页渲染成位图（含章与水印），盖章模式下可点选/拖动正文章
@@ -14,6 +15,9 @@ struct PageCanvasView: View {
     /// 正文章模式下用于落章的印章
     let placingSealID: UUID?
     @Binding var currentPage: Int
+    @ObservedObject var editSettings: EditSettings
+    /// 文本工具请求输入文字（页码、页面显示空间坐标、已有批注 ID）
+    var onRequestText: (Int, CGPoint, UUID?) -> Void
 
     @State private var scrolledID: Int?
 
@@ -31,7 +35,9 @@ struct PageCanvasView: View {
                                  cellWidth: cellW,
                                  session: session,
                                  mode: mode,
-                                 placingSealID: placingSealID)
+                                 placingSealID: placingSealID,
+                                 editSettings: editSettings,
+                                 onRequestText: { p, existing in onRequestText(i, p, existing) })
                             .id(i)
                     }
                 }
@@ -39,7 +45,8 @@ struct PageCanvasView: View {
                 .padding(.vertical, 12)
             }
             // 滚动条用系统默认行为：滚动时出现，直接叠在 PDF 上方，不占宽度、不压缩页面
-            .scrollPosition(id: $scrolledID)
+            // anchor: .top —— 面板占掉半屏时，默认对齐会把页面顶部顶出可视区
+            .scrollPosition(id: $scrolledID, anchor: .top)
             .onChange(of: scrolledID) { _, new in
                 if let new, new != currentPage { currentPage = new }
             }
@@ -58,6 +65,8 @@ private struct PageCell: View {
     @ObservedObject var session: DocumentSession
     let mode: WorkspaceMode
     let placingSealID: UUID?
+    @ObservedObject var editSettings: EditSettings
+    var onRequestText: (CGPoint, UUID?) -> Void
 
     @State private var image: UIImage?
 
@@ -100,6 +109,15 @@ private struct PageCell: View {
                                     cellSize: cellSize,
                                     session: session)
                 }
+            }
+
+            if mode == .edit {
+                AnnotationOverlay(pageIndex: index,
+                                  pageSize: pageSize,
+                                  cellSize: cellSize,
+                                  session: session,
+                                  settings: editSettings,
+                                  onRequestText: onRequestText)
             }
         }
         .frame(width: cellWidth, height: cellHeight)

@@ -1,0 +1,462 @@
+import UIKit
+import SwiftUI
+
+/// 画布回传事件
+enum AnnotationEditEvent {
+    case select(UUID?)
+    /// 连续手势开始 / 结束（期间用 record: false，结束后统一落一条撤销记录）
+    case beginLive
+    case endLive
+    /// 删除 + 新增/更新（新增、更新、整条擦除、局部擦除切分都用它）
+    case mutate(removed: Set<UUID>, upserted: [AnnotationItem], record: Bool)
+    /// 请求输入文字（文本工具落点 / 双击改字）
+    case requestText(at: CGPoint, existing: UUID?)
+}
+
+/// 批注画布：绘制本页批注 + 选中框/控制点，并用触摸完成绘制、移动、缩放、擦除。
+/// 坐标系：视图点 ↔ 页面显示空间 pt（原点在左上、y 向下），换算系数 k = 视图宽 / 页宽。
+final class AnnotationCanvasView: UIView {
+    var pageIndex = 0
+    var pageSize: CGSize = .zero { didSet { setNeedsDisplay() } }
+    var items: [AnnotationItem] = [] { didSet { setNeedsDisplay() } }
+    var selectedID: UUID? { didSet { setNeedsDisplay() } }
+    var tool: EditTool = .select { didSet { setNeedsDisplay() } }
+    var settings: EditSettings?
+    /// 划选文字 → 逐行矩形（页面显示空间）；无文字层返回 nil
+    var textRectsProvider: ((CGRect) -> [CGRect]?)?
+    var onEvent: ((AnnotationEditEvent) -> Void)?
+
+    private var draft: AnnotationItem?
+    private var dragItem: AnnotationItem?
+    private var activeHandle: Int?
+    private var lastPoint: CGPoint = .zero
+    private var erasing = false
+    private var eraserTrail: [CGPoint] = []
+    private var didChange = false
+
+    private var k: CGFloat { bounds.width / max(pageSize.width, 1) }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isMultipleTouchEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - 坐标换算
+
+    private func toPage(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / k, y: p.y / k) }
+    private func toView(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * k, y: p.y * k) }
+
+    private var selectedItem: AnnotationItem? {
+        guard let id = selectedID else { return nil }
+        return items.first { $0.id == id }
+    }
+
+    /// 控制点命中（视图坐标，容差 16pt 便于手指点按）
+    private func handleIndex(at viewPoint: CGPoint, for item: AnnotationItem) -> Int? {
+        for (i, h) in item.handlePoints().enumerated() {
+            let v = toView(h)
+            if hypot(v.x - viewPoint.x, v.y - viewPoint.y) <= 18 { return i }
+        }
+        return nil
+    }
+
+    /// 删除按钮（选中框右上角外侧）
+    private func deleteButtonRect(for item: AnnotationItem) -> CGRect {
+        let b = item.bounds(padding: 4)
+        let topRight = toView(CGPoint(x: b.maxX, y: b.minY))
+        return CGRect(x: topRight.x - 4, y: topRight.y - 30, width: 30, height: 30)
+    }
+
+    // MARK: - 触摸
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let settings, let touch = touches.first else { return }
+        let p = touch.location(in: self)
+        let q = toPage(p)
+
+        switch tool {
+        case .select:
+            if let sel = selectedItem {
+                if deleteButtonRect(for: sel).contains(p) {
+                    onEvent?(.mutate(removed: [sel.id], upserted: [], record: true))
+                    onEvent?(.select(nil))
+                    return
+                }
+                if let h = handleIndex(at: p, for: sel) {
+                    activeHandle = h
+                    dragItem = sel
+                    didChange = false
+                    return
+                }
+            }
+            let hit = items.reversed().first { $0.hit(q, tolerance: 10 / k) }
+            if let hit {
+                onEvent?(.select(hit.id))
+                dragItem = hit
+                lastPoint = q
+                didChange = false
+            } else {
+                onEvent?(.select(nil))
+                dragItem = nil
+            }
+
+        case .textBox:
+            // 点到已有文本批注 → 原地改字；否则在落点新建
+            if let hit = items.reversed().first(where: { $0.kind == .text && $0.hit(q, tolerance: 6 / k) }) {
+                onEvent?(.requestText(at: hit.points.first ?? q, existing: hit.id))
+            } else {
+                onEvent?(.requestText(at: q, existing: nil))
+            }
+
+        case .eraser:
+            erasing = true
+            eraserTrail = [q]
+            onEvent?(.beginLive)
+            eraseStep(at: q, settings: settings)
+
+        case .highlight, .underline, .strikeOut:
+            var d = AnnotationItem(kind: tool == .highlight ? .highlight
+                                   : (tool == .underline ? .underline : .strikeOut),
+                                   pageIndex: pageIndex)
+            applyTextMarkSettings(&d, tool: tool, settings: settings)
+            d.rects = [CGRect(origin: q, size: .zero)]
+            d.points = [q, q]
+            draft = d
+
+        case .pen:
+            var d = AnnotationItem(kind: .pen, pageIndex: pageIndex,
+                                   stroke: settings.penColor,
+                                   lineWidth: settings.penWidth,
+                                   opacity: settings.penOpacity,
+                                   smooth: settings.penSmooth)
+            d.points = [q]
+            draft = d
+
+        case .shape:
+            var d = AnnotationItem(kind: settings.shapeKind, pageIndex: pageIndex,
+                                   stroke: settings.shapeStrokeColor,
+                                   fill: settings.shapeFill,
+                                   lineWidth: settings.shapeStrokeWidth,
+                                   border: settings.shapeBorder,
+                                   pattern: settings.shapePattern,
+                                   opacity: settings.shapeOpacity)
+            d.points = [q, q]
+            draft = d
+
+        case .redact:
+            var d = AnnotationItem(kind: .redact, pageIndex: pageIndex,
+                                   fill: settings.redactColor)
+            d.points = [q, q]
+            draft = d
+        }
+        setNeedsDisplay()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let settings, let touch = touches.first else { return }
+        let p = touch.location(in: self)
+        let q = toPage(p)
+
+        if let h = activeHandle, let base = dragItem {
+            var m = base
+            m.resize(handle: h, to: q)
+            replace(m)
+            dragItem = m
+            didChange = true
+            return
+        }
+
+        if tool == .select, let base = dragItem, base.id == selectedID {
+            let delta = CGPoint(x: q.x - lastPoint.x, y: q.y - lastPoint.y)
+            guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
+            var m = base
+            m.move(by: delta)
+            replace(m)
+            dragItem = m
+            lastPoint = q
+            didChange = true
+            return
+        }
+
+        if erasing {
+            eraserTrail.append(q)
+            eraseStep(at: q, settings: settings)
+            setNeedsDisplay()
+            return
+        }
+
+        guard var d = draft else { return }
+        switch d.kind {
+        case .pen:
+            if let last = d.points.last, hypot(last.x - q.x, last.y - q.y) < 0.8 { return }
+            d.points.append(q)
+        case .highlight, .underline, .strikeOut:
+            guard let start = d.points.first else { return }
+            d.points = [start, q]
+            d.rects = [AnnotationItem.rect(from: start, q)]
+        default:
+            guard let start = d.points.first else { return }
+            d.points = [start, q]
+        }
+        draft = d
+        setNeedsDisplay()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishGesture()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishGesture(cancelled: true)
+    }
+
+    private func finishGesture(cancelled: Bool = false) {
+        if activeHandle != nil || (tool == .select && dragItem != nil) {
+            if didChange, let id = selectedID, let item = items.first(where: { $0.id == id }) {
+                onEvent?(.mutate(removed: [], upserted: [item], record: true))
+            }
+            activeHandle = nil
+            dragItem = nil
+            didChange = false
+            setNeedsDisplay()
+            return
+        }
+
+        if erasing {
+            erasing = false
+            eraserTrail = []
+            onEvent?(.endLive)
+            setNeedsDisplay()
+            return
+        }
+
+        guard var d = draft else { return }
+        draft = nil
+        guard !cancelled else { setNeedsDisplay(); return }
+
+        switch d.kind {
+        case .pen:
+            guard d.points.count >= 2 else { setNeedsDisplay(); return }
+        case .highlight, .underline, .strikeOut:
+            guard let a = d.points.first, let b = d.points.last,
+                  abs(a.x - b.x) > 2 || abs(a.y - b.y) > 2 else { setNeedsDisplay(); return }
+            let drag = AnnotationItem.rect(from: a, b)
+            if let lines = textRectsProvider?(drag), !lines.isEmpty {
+                d.rects = lines
+                d.points = []
+            } else if d.kind == .highlight {
+                d.rects = [drag]          // 扫描件：降级为框选
+                d.points = []
+            } else if abs(b.y - a.y) <= abs(b.x - a.x) * 0.5 {
+                // 近似水平：按文字标记模型画细矩形
+                let midY = (a.y + b.y) / 2
+                d.rects = [CGRect(x: drag.minX, y: midY - CGFloat(d.lineWidth) / 2,
+                                  width: drag.width, height: CGFloat(d.lineWidth))]
+                d.points = []
+            } else {
+                // 斜向拖动：降级为拉直线
+                d.kind = .line
+                d.points = [a, b]
+                d.rects = []
+            }
+        default:
+            guard d.points.count >= 2 else { setNeedsDisplay(); return }
+            let r = AnnotationItem.rect(from: d.points[0], d.points[1])
+            guard r.width > 2 || r.height > 2 else { setNeedsDisplay(); return }
+        }
+
+        onEvent?(.mutate(removed: [], upserted: [d], record: true))
+        onEvent?(.select(d.id))
+        setNeedsDisplay()
+    }
+
+    // MARK: - 橡皮擦
+
+    private func eraseStep(at q: CGPoint, settings: EditSettings) {
+        let radius = CGFloat(settings.eraserSize) / 2
+        var removed: Set<UUID> = []
+        var upserted: [AnnotationItem] = []
+        for item in items {
+            guard item.hit(q, tolerance: radius) else { continue }
+            if settings.eraserPartial, item.kind == .pen {
+                let pieces = AnnotationCanvasView.splitPen(item, around: q, radius: radius)
+                removed.insert(item.id)
+                upserted.append(contentsOf: pieces)
+            } else {
+                removed.insert(item.id)
+            }
+        }
+        guard !removed.isEmpty else { return }
+        items.removeAll { removed.contains($0.id) }
+        items.append(contentsOf: upserted)
+        if let sel = selectedID, removed.contains(sel) { onEvent?(.select(nil)) }
+        onEvent?(.mutate(removed: removed, upserted: upserted, record: false))
+    }
+
+    /// 局部擦除：把笔迹按「离擦除点的距离」切成多段
+    static func splitPen(_ item: AnnotationItem, around center: CGPoint, radius: CGFloat) -> [AnnotationItem] {
+        var runs: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        for p in item.points {
+            if hypot(p.x - center.x, p.y - center.y) <= radius {
+                if current.count >= 2 { runs.append(current) }
+                current = []
+            } else {
+                current.append(p)
+            }
+        }
+        if current.count >= 2 { runs.append(current) }
+        return runs.map { pts in
+            var piece = item
+            piece.id = UUID()
+            piece.points = pts
+            return piece
+        }
+    }
+
+    // MARK: - 辅助
+
+    private func replace(_ item: AnnotationItem) {
+        if let i = items.firstIndex(where: { $0.id == item.id }) {
+            items[i] = item
+        }
+        setNeedsDisplay()
+    }
+
+    private func applyTextMarkSettings(_ d: inout AnnotationItem, tool: EditTool, settings: EditSettings) {
+        switch tool {
+        case .highlight:
+            d.stroke = settings.highlightColor
+            d.opacity = 1
+        case .underline:
+            d.stroke = settings.underlineColor
+            d.lineWidth = settings.underlineWidth
+            d.wavy = settings.underlineWavy
+        default:
+            d.stroke = settings.strikeColor
+            d.lineWidth = settings.strikeWidth
+        }
+    }
+
+    // MARK: - 绘制
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), pageSize.width > 1, k > 0 else { return }
+        ctx.saveGState()
+        ctx.scaleBy(x: k, y: k)
+        AnnotationRenderer.draw(items, in: ctx)
+        if let draft { AnnotationRenderer.draw(draft, in: ctx) }
+        ctx.restoreGState()
+
+        if let sel = selectedItem, tool == .select || tool == .textBox {
+            drawSelection(sel, in: ctx)
+        }
+        if erasing, let settings {
+            let r = CGFloat(settings.eraserSize) / 2 * k
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+            ctx.setLineWidth(1.5)
+            for p in eraserTrail.suffix(40) {
+                let v = toView(p)
+                ctx.strokeEllipse(in: CGRect(x: v.x - r, y: v.y - r, width: r * 2, height: r * 2))
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    private func drawSelection(_ item: AnnotationItem, in ctx: CGContext) {
+        let b = item.bounds(padding: 4)
+        let v = CGRect(x: b.minX * k, y: b.minY * k, width: b.width * k, height: b.height * k)
+        ctx.saveGState()
+        ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+        ctx.setLineWidth(1.2)
+        ctx.setLineDash(phase: 0, lengths: [5, 3])
+        ctx.stroke(v)
+        ctx.setLineDash(phase: 0, lengths: [])
+        for h in item.handlePoints() {
+            let c = toView(h)
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fillEllipse(in: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12))
+            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12))
+        }
+        // ✕ 删除按钮
+        let d = deleteButtonRect(for: item)
+        ctx.setFillColor(UIColor.systemRed.cgColor)
+        ctx.fillEllipse(in: CGRect(x: d.minX + 3, y: d.minY + 3, width: 24, height: 24))
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(2)
+        let cx = d.midX, cy = d.midY
+        ctx.move(to: CGPoint(x: cx - 5, y: cy - 5)); ctx.addLine(to: CGPoint(x: cx + 5, y: cy + 5))
+        ctx.move(to: CGPoint(x: cx + 5, y: cy - 5)); ctx.addLine(to: CGPoint(x: cx - 5, y: cy + 5))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+/// SwiftUI 侧包装：把会话里的本页批注喂给画布，并把画布事件转回会话
+struct AnnotationOverlay: UIViewRepresentable {
+    let pageIndex: Int
+    let pageSize: CGSize
+    let cellSize: CGSize
+    @ObservedObject var session: DocumentSession
+    @ObservedObject var settings: EditSettings
+    var onRequestText: (CGPoint, UUID?) -> Void
+
+    func makeUIView(context: Context) -> AnnotationCanvasView {
+        let v = AnnotationCanvasView()
+        v.isUserInteractionEnabled = true
+        return v
+    }
+
+    func updateUIView(_ v: AnnotationCanvasView, context: Context) {
+        v.pageIndex = pageIndex
+        v.pageSize = pageSize
+        v.items = session.annotations(forPage: pageIndex)
+        v.selectedID = session.selectedAnnotationID
+        v.tool = settings.tool
+        v.settings = settings
+        v.textRectsProvider = { r in
+            MainActor.assumeIsolated { session.textLineRects(pageIndex: pageIndex, displayRect: r) }
+        }
+        v.onEvent = { ev in
+            MainActor.assumeIsolated { handle(ev) }
+        }
+    }
+
+    @MainActor
+    private func handle(_ ev: AnnotationEditEvent) {
+        switch ev {
+        case .select(let id):
+            session.selectedAnnotationID = id
+        case .beginLive:
+            session.beginLive()
+        case .endLive:
+            session.endLive()
+        case .mutate(let removed, let upserted, let record):
+            var list = upserted
+            // 隐藏工具「每页同一位置」：把这次画的遮挡复制到所有页
+            if settings.redactEveryPage {
+                var expanded: [AnnotationItem] = []
+                for a in list where a.kind == .redact {
+                    for p in 0..<max(session.pageCount, 1) {
+                        var copy = a
+                        if p != a.pageIndex { copy.id = UUID() }
+                        copy.pageIndex = p
+                        expanded.append(copy)
+                    }
+                }
+                if !expanded.isEmpty { list = expanded }
+            }
+            session.applyAnnotationEdit(removed: removed, upserted: list, record: record)
+        case .requestText(let point, let existing):
+            onRequestText(point, existing)
+        }
+    }
+}
