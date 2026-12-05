@@ -88,9 +88,10 @@ struct WorkspaceView: View {
                 }
                 .disabled(!session.canUndo)
 
-                // 撤销所有：双左箭头（«），夹在撤销与重做之间
+                // 撤销所有：与 macOS 版一致——两个「撤销」箭头叠放，后层灰、前层实色，
+                // 前层外缘镂空一圈，形成立体层次
                 Button { session.undoAll() } label: {
-                    Image(systemName: "chevron.left.2")
+                    UndoAllIcon(enabled: session.canUndo)
                 }
                 .disabled(!session.canUndo)
                 .accessibilityLabel("撤销所有")
@@ -244,5 +245,51 @@ struct WorkspaceView: View {
         .padding(.bottom, 8)
         .background(Theme.card)
         .overlay(Rectangle().fill(Theme.stroke).frame(height: 1), alignment: .bottom)
+    }
+}
+
+/// 「撤销所有」图标：两个向左的回转箭头叠放。
+/// 后层灰色并向左下错开，前层实色并在外缘镂空一圈 → 前后分明的立体层次。
+/// 用 Canvas 自绘（工具栏会把 SF Symbol 标签当模板图渲染，混合模式镂空不生效）。
+struct UndoAllIcon: View {
+    var enabled: Bool
+
+    var body: some View {
+        Canvas { ctx, _ in
+            let back = Self.arrowPath(in: CGRect(x: 0.8, y: 6.2, width: 12.4, height: 10.6))
+            let front = Self.arrowPath(in: CGRect(x: 5.4, y: 2.2, width: 17, height: 14.6))
+
+            // 后层：灰色
+            ctx.stroke(back, with: .color(Color.primary.opacity(0.36)),
+                       style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+
+            // 沿前层外缘镂空，让后层像被压在前层下面
+            var knock = ctx
+            knock.blendMode = .clear
+            knock.stroke(front, with: .color(.black),
+                         style: StrokeStyle(lineWidth: 4.4, lineCap: .round, lineJoin: .round))
+
+            // 前层：实色（可用时跟随主题强调色，不可用时与其它按钮同为灰）
+            ctx.stroke(front, with: .color(enabled ? Theme.accent : Color.primary.opacity(0.34)),
+                       style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 23, height: 20)
+    }
+
+    /// 向左的回转箭头（与 SF Symbol `arrow.uturn.backward` 同形）
+    static func arrowPath(in r: CGRect) -> Path {
+        func p(_ fx: CGFloat, _ fy: CGFloat) -> CGPoint {
+            CGPoint(x: r.minX + r.width * fx, y: r.minY + r.height * fy)
+        }
+        let tip = p(0.0, 0.34)
+        var path = Path()
+        path.move(to: p(0.26, 0.0))
+        path.addLine(to: tip)
+        path.addLine(to: p(0.26, 0.68))
+        path.move(to: tip)
+        path.addLine(to: p(0.62, 0.34))
+        path.addCurve(to: p(0.62, 1.0), control1: p(1.08, 0.34), control2: p(1.08, 1.0))
+        path.addLine(to: p(0.34, 1.0))
+        return path
     }
 }

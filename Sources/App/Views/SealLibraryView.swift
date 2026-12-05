@@ -6,9 +6,13 @@ struct SealLibraryView: View {
     @EnvironmentObject private var library: SealLibrary
 
     @State private var showImporter = false
+    @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
     @State private var editorTarget: EditorTarget?
     @State private var errorMessage: String?
+    /// 正在被拖动的印章 / 当前作为落点的印章（用于拖动排序的视觉反馈）
+    @State private var draggingID: UUID?
+    @State private var dropTargetID: UUID?
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
@@ -37,7 +41,35 @@ struct SealLibraryView: View {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(library.seals) { seal in
                         SealCard(seal: seal, image: library.image(for: seal.id))
+                            .opacity(draggingID == seal.id ? 0.35 : 1)
                             .onTapGesture { editorTarget = .edit(seal) }
+                            // 长按拖动调整顺序：拖到目标卡片上松手即换位
+                            .draggable(seal.id.uuidString) {
+                                SealCard(seal: seal, image: library.image(for: seal.id))
+                                    .frame(width: 150)
+                                    .onAppear { draggingID = seal.id }
+                                    .onDisappear { if draggingID == seal.id { draggingID = nil } }
+                            }
+                            .dropDestination(for: String.self) { items, _ in
+                                guard let raw = items.first, let src = UUID(uuidString: raw),
+                                      src != seal.id,
+                                      let from = library.seals.firstIndex(where: { $0.id == src }),
+                                      let to = library.seals.firstIndex(where: { $0.id == seal.id })
+                                else { return false }
+                                withAnimation(.snappy) {
+                                    library.move(fromOffsets: IndexSet(integer: from),
+                                                 toOffset: to > from ? to + 1 : to)
+                                }
+                                draggingID = nil
+                                return true
+                            } isTargeted: { over in
+                                dropTargetID = over ? seal.id : (dropTargetID == seal.id ? nil : dropTargetID)
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                                    .stroke(Theme.accent, lineWidth: 2)
+                                    .opacity(dropTargetID == seal.id ? 1 : 0)
+                            )
                             .contextMenu {
                                 Button { editorTarget = .edit(seal) } label: {
                                     Label("编辑", systemImage: "pencil")
@@ -51,7 +83,12 @@ struct SealLibraryView: View {
                     }
                 }
                 .padding(Theme.pad)
-                .padding(.bottom, 12)
+                Text("长按印章可拖动调整顺序 · 点按编辑 · 长按弹出菜单可删除")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.pad)
+                    .padding(.bottom, 12)
             }
         }
         .themedBackground()
@@ -62,7 +99,9 @@ struct SealLibraryView: View {
                     Button { showImporter = true } label: {
                         Label("从文件导入", systemImage: "folder")
                     }
-                    PhotosPicker(selection: $photoItem, matching: .images) {
+                    // PhotosPicker 直接嵌在 Menu 里点不动（菜单不呈现系统相册面板），
+                    // 改为普通按钮 → 用下面的 photosPicker(isPresented:) 独立呈现
+                    Button { showPhotos = true } label: {
                         Label("从相册导入", systemImage: "photo")
                     }
                 } label: {
@@ -80,7 +119,7 @@ struct SealLibraryView: View {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url),
                    let img = UIImage(data: data)?.cgImageNormalized {
-                    editorTarget = .create(img, url.deletingPathExtension().lastPathComponent)
+                    editorTarget = .create(img, url.deletingPathExtension().lastPathComponent, UUID())
                 } else {
                     errorMessage = "无法读取该图片"
                 }
@@ -91,15 +130,17 @@ struct SealLibraryView: View {
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let img = UIImage(data: data)?.cgImageNormalized {
-                    editorTarget = .create(img, "新印章")
+                let cg: CGImage? = await loadPhotoCGImage(item)
+                if let cg {
+                    editorTarget = .create(cg, "新印章", UUID())
                 } else {
-                    errorMessage = "无法读取相册图片"
+                    errorMessage = "无法读取相册图片（若是 iCloud 照片，请先下载到本机）"
                 }
                 photoItem = nil
             }
         }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem,
+                      matching: .images, preferredItemEncoding: .automatic)
         .sheet(item: $editorTarget) { target in
             SealEditorView(target: target)
                 .environmentObject(library)
@@ -111,6 +152,15 @@ struct SealLibraryView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    /// 读取相册选中的图片（PhotosPickerItem 只能走 loadTransferable）
+    private func loadPhotoCGImage(_ item: PhotosPickerItem) async -> CGImage? {
+        let data: Data? = try? await item.loadTransferable(type: Data.self)
+        guard let data else { return nil }
+        let ui: UIImage? = UIImage(data: data)
+        let cg: CGImage? = ui?.cgImageNormalized
+        return cg
     }
 }
 
@@ -171,12 +221,12 @@ struct Checkerboard: View {
 }
 
 enum EditorTarget: Identifiable {
-    case create(CGImage, String)
+    case create(CGImage, String, UUID)
     case edit(SealAsset)
 
     var id: String {
         switch self {
-        case .create(_, let name): return "create-\(name)"
+        case .create(_, _, let token): return "create-\(token.uuidString)"
         case .edit(let s): return s.id.uuidString
         }
     }

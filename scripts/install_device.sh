@@ -29,11 +29,15 @@ MPDF_TEAM="$TEAM" python3 tools/gen_xcodeproj.py | tail -1
 
 # 2) 编译 + 签名
 echo "🔨 编译中…"
+BUILD_LOG=$(mktemp)
 xcodebuild -project mPDF.xcodeproj -scheme mPDF -configuration Debug \
   -destination "platform=iOS,id=$UDID" -allowProvisioningUpdates \
-  -derivedDataPath /tmp/mpdf-dd build 2>&1 \
-  | grep -E "error:|BUILD" | head -20
-[ -d /tmp/mpdf-dd/Build/Products/Debug-iphoneos/mPDF.app ] || { echo "❌ 编译产物缺失"; exit 1; }
+  -derivedDataPath /tmp/mpdf-dd build > "$BUILD_LOG" 2>&1 || true
+grep -E "error:|BUILD" "$BUILD_LOG" | head -20
+if ! grep -q "BUILD SUCCEEDED" "$BUILD_LOG"; then
+  echo "❌ 编译失败，已中止（不会安装旧包）"; rm -f "$BUILD_LOG"; exit 1
+fi
+rm -f "$BUILD_LOG"
 
 # 3) 覆盖安装（同 bundleID，App 容器内的文档数据保留）
 echo "📥 安装中…"

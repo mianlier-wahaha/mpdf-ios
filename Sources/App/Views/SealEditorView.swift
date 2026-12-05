@@ -117,7 +117,7 @@ struct SealEditorView: View {
 
     private func prepare() {
         switch target {
-        case .create(let img, let defaultName):
+        case .create(let img, let defaultName, _):
             source = img
             name = defaultName
             // 默认物理高度取设置里的值；宽度按图片比例算
@@ -151,7 +151,7 @@ struct SealEditorView: View {
     private func save() {
         let cleanName = name.trimmingCharacters(in: .whitespaces)
         switch target {
-        case .create(let img, _):
+        case .create(let img, _, _):
             _ = library.add(name: cleanName, source: img,
                             widthCm: max(0.1, widthCm), heightCm: max(0.1, heightCm),
                             makeTransparent: makeTransparent, tolerance: tolerance)
