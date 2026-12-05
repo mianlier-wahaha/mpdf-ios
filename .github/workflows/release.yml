@@ -1,0 +1,33 @@
+# 推送 v* 标签时自动创建 GitHub Release（iOS 版只发源码，不构建安装包）
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES=".github/release-notes/${TAG}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "!! 缺 $NOTES（发版前先写好该版本的更新说明）" >&2
+            exit 1
+          fi
+          # 源码包（Source code zip / tar.gz）由 GitHub 自动挂载
+          gh release create "$TAG" \
+            --title "mPDF for iOS ${TAG}" \
+            --notes-file "$NOTES"
