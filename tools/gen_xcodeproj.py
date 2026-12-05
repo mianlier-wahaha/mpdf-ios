@@ -3,6 +3,10 @@
 
 用法：python3 tools/gen_xcodeproj.py
 每次新增/删除源文件后重跑即可；ID 由路径哈希决定，稳定可复现。
+
+签名 Team 不写死在仓库里，用环境变量传入：
+    MPDF_TEAM=XXXXXXXXXX python3 tools/gen_xcodeproj.py
+留空则生成无 Team 的工程，首次构建前在 Xcode 的 Signing & Capabilities 里选一次即可。
 """
 import hashlib
 import os
@@ -12,6 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "mPDF"
 BUNDLE_ID = "com.yin.mpdf.ios"
 DEPLOYMENT_TARGET = "17.0"
+MARKETING_VERSION = "1.0.0"
+# 签名 Team 取环境变量 MPDF_TEAM；公开仓库不提交个人 Team ID
+DEVELOPMENT_TEAM = os.environ.get("MPDF_TEAM", "")
 SWIFT_VERSION = "5.0"
 
 SOURCE_DIRS = ["Sources/SealCore", "Sources/App"]
@@ -199,7 +206,7 @@ def main():
     target_settings = f"""\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
-\t\t\t\tDEVELOPMENT_TEAM = 7WUJT9C5AA;
+\t\t\t\tDEVELOPMENT_TEAM = {DEVELOPMENT_TEAM};
 \t\t\t\tCURRENT_PROJECT_VERSION = 1;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Resources/Info.plist;
@@ -207,7 +214,7 @@ def main():
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 2.12.0;
+\t\t\t\tMARKETING_VERSION = {MARKETING_VERSION};
 \t\t\t\tOTHER_SWIFT_FLAGS = "-plugin-path $(DEVELOPER_DIR)/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins";
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {BUNDLE_ID};
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
